@@ -31,6 +31,17 @@ typedef NS_OPTIONS(uint64_t, KRWCapabilities) {
     // The session survives separate API calls. This bit does not mean ANE
     // has stopped or that reads and writes use a reusable carrier.
     KRWCapabilityPersistentLifecycle = 1ULL << 11,
+    // The acknowledged bulk read session has been exercised on this exact
+    // device and build. Without this bit the profile may still carry bulk
+    // cache slots, but they are derived rather than proven, so the kernel
+    // I/O conformance run uses the standard proof instead of the bulk probe.
+    KRWCapabilityAcknowledgedBulkSession = 1ULL << 12,
+    // The HWX carrier templates and sink planes in this row were exercised on
+    // this exact device and build. A row without this bit may still carry
+    // carriers and planes, but they were inherited from another row rather
+    // than proven here, and handing the ANE parser an unproven carrier can
+    // corrupt driver state rather than fail: krw_init refuses instead.
+    KRWCapabilityValidatedHWXCarriers = 1ULL << 13,
 };
 
 typedef struct {

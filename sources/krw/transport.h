@@ -33,6 +33,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setStopReadRetriesAfterObservedStore:(BOOL)enabled;
 - (BOOL)drainPendingUnloadsWithTimeout:(NSTimeInterval)timeout
                                  error:(NSError **)error;
+- (NSArray<NSString *> *)cloneProductSummaries;
 
 @end
 

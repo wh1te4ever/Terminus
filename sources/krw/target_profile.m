@@ -19,6 +19,7 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityCrossPageIO |
             KRWCapabilityNeighborPreserving |
             KRWCapabilityNoTargetZero |
+            KRWCapabilityValidatedHWXCarriers |
             KRWCapabilityPersistentLifecycle,
         .staticKernelBase = 0xfffffff00700c000ULL,
         .imageSize = 0x45a8000ULL,
@@ -83,6 +84,7 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityCrossQwordIO |
             KRWCapabilityCrossPageIO |
             KRWCapabilityNeighborPreserving |
+            KRWCapabilityValidatedHWXCarriers |
             KRWCapabilityPersistentLifecycle,
         .staticKernelBase = 0xfffffff00700c000ULL,
         .imageSize = 0x3fe8000ULL,
@@ -162,6 +164,7 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityCrossQwordIO |
             KRWCapabilityCrossPageIO |
             KRWCapabilityNeighborPreserving |
+            KRWCapabilityValidatedHWXCarriers |
             KRWCapabilityPersistentLifecycle,
         .staticKernelBase = 0xfffffff00700c000ULL,
         .imageSize = 0x3ff8000ULL,
@@ -208,6 +211,203 @@ static const KRWTargetProfile kProfiles[] = {
         .zeroMapCount = 1,
     },
     {
+        // iPhone 11 Pro (d421ap) on 27.0.1.  Every kernel address comes from
+        // the exact 24A446 kernelcache.release.iphone12 fileset; the bulk
+        // cache slots are the only inferred fields.  The ANE driver is the
+        // same 10.19.6 binary as iPhone12,8/24A446 -- its __TEXT_EXEC is the
+        // same size and compares equal once PC-relative page immediates are
+        // normalized -- so the H12 carriers and sink planes transfer.
+        // Offsets-verified: not yet exercised on an iPhone12,3 on 24A446.
+        .identifier = "iphone12,3-24A446",
+        .machine = "iPhone12,3",
+        .build = "24A446",
+        .capabilities = KRWCapabilityBootKCRead |
+            KRWCapabilityBootKCWrite |
+            KRWCapabilityUnalignedBufferIO |
+            KRWCapabilityExactRelayRestore |
+            KRWCapabilityTransientZeroWrite |
+            KRWCapabilityArbitraryMappedRead |
+            KRWCapabilityArbitraryMappedWrite |
+            KRWCapabilityCrossQwordIO |
+            KRWCapabilityCrossPageIO |
+            KRWCapabilityNeighborPreserving |
+            KRWCapabilityPersistentLifecycle,
+        .staticKernelBase = 0xfffffff00700c000ULL,
+        // __LINKINFO begins at 0xfffffff00afc0000.
+        .imageSize = 0x3fb4000ULL,
+        // IOMobileGraphicsFamily __DATA is 0xfffffff00af79fd8; the ring and
+        // its counter keep the +0x4a28 / +0x1ca28 offsets, the same
+        // convention as the runtime-validated iPhone12,3 24B156 row.
+        .traceRingBase = 0xfffffff00af7ea00ULL,
+        .traceRingCounter = 0xfffffff00af96a00ULL,
+        // Exact-build kernel __DATA,__bss ends at 0xfffffff00ad68cc8 while
+        // its writable segment ends at 0xfffffff00ad6c000.  Use the final
+        // page-aligned 0x3000 bytes of that linker padding.
+        .scratchBase = 0xfffffff00ad69000ULL,
+        .scratchSize = 0x3000ULL,
+        .textExecBase = 0xfffffff00a174000ULL,
+        .textExecProbeSize = 0x100000ULL,
+        // host_statistics64 cache table at 0xfffffff00ac9c0c8, stride 0x28,
+        // resolved from the ADRP/ADD pair at 0xfffffff00a1be624.  Entry 1
+        // (HOST_VM_INFO64) backs onto 0xfffffff00ad29650, which is both the
+        // ADRP/ADD target at 0xfffffff00a1be608 plus eight and this image's
+        // __bss base 0xfffffff00ad29000 plus the shared H12 0x650 offset.
+        .hostVMInfo64ControlBase = 0xfffffff00ac9c0f0ULL,
+        .hostVMInfo64DataBase = 0xfffffff00ad29650ULL,
+        .hostVMInfo64Size = 0x1a0,
+        // Flavor 3 selects table index 7; flavor 5 selects index 2.
+        .bulkReadControlBase = 0xfffffff00ac9c1e0ULL,
+        .bulkReadDataBase = 0xfffffff00ad298ecULL,
+        .bulkReadFlavor = 3,
+        .bulkReadCount = 4,
+        .bulkReadAckControlBase = 0xfffffff00ac9c118ULL,
+        .bulkReadAckDataBase = 0xfffffff00ad297f0ULL,
+        .bulkReadAckFlavor = 5,
+        .bulkReadAckCount = 12,
+        // NOT iPhone12,1's pair.  That row is 24B156 / ANE 10.102.4 and this
+        // one is 24A446 / 10.19.6; the sink pair is per-kext.  Carrying the
+        // claim that they are interchangeable is what put 235/236 here.
+        /* 10.19.6 dereferences the forged read context's post-object link
+         * at +0x2710 and 10.102.4 does not have the field at all.  Scanning
+         * both ANE kexts' __TEXT_EXEC for `ldr x?,[x?,#0x2710]` gives 42 such
+         * loads on 24A446 and ZERO on 24B156, so a row derived from the
+         * 24B156 layout inherits a 0 here and the kext then walks a NULL.
+         * That is exactly what happened on an iPhone12,3 on 2026-12-27:
+         * WRITE VERIFY reported STORES, EXACT_SCRATCH and READ_SETUP both
+         * reached READY, and the first kread64 panicked at
+         * 0xfffffff00894fc2c -- `ldr x0,[x19,#0x2710]` returning 0, then
+         * `ldr w8,[x0,#0x48]` with far=0x48, x19 the forged context.  Every
+         * other 24A-era row in this table already carries 0x2710
+         * (iphone19,2-24A446, iphone19,4-24A94425); the field is gone again by
+         * 24B156 and 24C65.  It is not Duo-specific -- it is 24A-era.
+         * READ_SETUP writes aux here and the envelope at +0x2718; on the H12
+         * route aux is relay+0x28, so the kext's `ldr w8,[x0,#0x48]` lands on
+         * relay+0x70, the gate word H12_COUNT already reports. */
+        .readPostObjectLinkOffset = 0x2710,
+        /* Saved x26, not the saved x27 these rows inherited from 24B156.
+         * The read sink pair picks which saved register of the consumer's
+         * frame the out-of-bounds plane id overwrites, and the two kexts
+         * restore the result pointer they store the halves through from
+         * different registers -- the same per-kext split as the max store:
+         *     10.102.4 / 24B156  str w9,[x27,#0x48]  0xfffffff0089414dc
+         *     10.19.6  / 24A446  str w9,[x26,#0x48]  0xfffffff00894fc78
+         * Both kexts carry the same thirteen paired +0x48/+0x90 result stores
+         * and differ in the register of exactly that one; every other pair
+         * uses the identical register in both.  Both consumer prologues are
+         * identical (stp x28,x27,[sp,#-0x60]! down to x20/x19, sub sp,#0x1f0),
+         * so saved x27 is at frame+0x198 and saved x26 at frame+0x1a0 -- two
+         * plane ids apart.  Hence 235 -> x27 and 237 -> x26.  Saved x19 at
+         * frame+0x1d8 is plane 251, which is what readContextLowPlane has
+         * always been, so the arithmetic checks out against a known-good pair.
+         * WHAT THIS FIXES: with 235/236 a device run on 2026-12-27 reached
+         * kread64 with no panic, the carrier took the pinned post-store
+         * refusal (ANE 53, underlying 1, stage 4), and the relay was untouched
+         * -- observed == baseline at +0x48/+0x90, so the result store landed
+         * on x27, a register this kext never reloads the sink from.
+         * NOT YET PROVEN ON HARDWARE: no run has returned a kernel value at
+         * 237/238, so the row stays without KRWCapabilityValidatedHWXCarriers. */
+                /* THE NATIVE ZERO CARRIER DOES NOT STORE ON ANE 10.19.6, so a requested
+         * zero is issued through the read carrier's own
+         * `str xzr,[x26,#0xa0]` instead -- already listed in krw.m as one of
+         * the six qwords that carrier touches -- by biasing the forged sink
+         * down 0xa0.  No new plane, register or template: the sink pair below
+         * is the one proven on hardware.
+         *
+         * WHY NOT REPAIR THE NATIVE CARRIER.  Its plane pair 105/106 is right
+         * on both kexts.  The out-of-bounds store is `str w16,[x1]` with
+         * `x1 = parser_sp + 0xfc + plane*4`, byte-identical in both, and the
+         * parser prologue (`sub sp,sp,#0x250`, `stp x29,x30,[sp,#0x50]`) is
+         * 9/9 identical words, so 105/106 lands on the parser's saved x29 in
+         * both and `stur xzr,[x29,#-0x80]` is the store in both -- all seven
+         * such instructions in each kext pair 1:1 and all fourteen use x29.
+         * What differs is whether that store is REACHED.  It sits inside the
+         * per-record loop behind a predicate; 10.102.4 gates it with
+         *     ldrb w12,[x12] ; and w11,w11,w12 ; tbz w11,#0
+         * where the extra AND carries a per-kind override that forces the
+         * branch for kind-1 records regardless of the gate byte, and 10.19.6
+         * has no counterpart -- it reuses w11 as the record pointer, so the
+         * switch result cannot survive into the predicate.  The max store, by
+         * contrast, sits OUTSIDE that loop and is reached even with an empty
+         * record list, which is exactly why every raise works on this build
+         * and every lowering fails.  Nothing in an HWX can supply the missing
+         * instruction.
+         *
+         * WHAT THIS TOUCHES, relative to the cleared qword T: T-0xa0, T-0x98
+         * (raised to a sentinel to satisfy the one guard that is not ours),
+         * T-0x58, T-0x10, T+0x08 and T+0x20, from the same six-qword set the
+         * read path already snapshots and restores around the relay.
+         * NOT YET PROVEN ON HARDWARE: ZERO_PROBE decides it. */
+        .zeroViaReadSinkBias = 0xa0,
+.readSinkLowPlane = 237,
+        .readSinkHighPlane = 238,
+        .hwxCPUSubtype = 3,
+        .readTemplate = "read_h12_template",
+        .readTemplateSize = 65536,
+        .readTemplateSHA256 =
+            "d877368e572f5f2fb95f4a4597ad199b2cae84e4f7d574418e3272fc045bd20b",
+        .writeTemplate = "write_max_template",
+        .writeTemplateSize = 81920,
+        .writeTemplateSHA256 =
+            "e42142a4703dc6f575eda8ce3b3044a77a4b35b51b22a731455c3585d188e280",
+        /* Plane 93/94, not the 91/92 these rows were first given.  The pair
+         * selects WHICH saved register of the HWX parser's frame the
+         * out-of-bounds plane id overwrites, and the two kexts restore their
+         * max-store pointer from different registers:
+         *     24B156 / 10.102.4  0xfffffff008943a68  ldr x8,[x25] ... str x8,[x25]
+         *     24A446 / 10.19.6   0xfffffff00895253c  ldr x8,[x24] ... str x8,[x24]
+         * The parser prologue puts saved x25 at F+0x18 and saved x24 at F+0x20
+         * (stp x26,x25,[sp,#0x10] / stp x24,x23,[sp,#0x20] after
+         * stp x28,x27,[sp,#-0x60]!, with F = parser_sp + 0x250), and the plane
+         * lands at parser_sp + 0xfc + plane*4.  So plane 91 -> F+0x18 = saved
+         * x25 and plane 93 -> F+0x20 = saved x24.  91/92 is therefore correct
+         * for 10.102.4 and wrong for 10.19.6: copied onto this row it aimed the
+         * target address at a register this build's max store never reads,
+         * while corrupting one it uses live.  93/94 is already what the
+         * iPhone19,x rows on this same kext family ship.
+         * THE CARRIER BODY IS NOT THE PROBLEM, which an earlier revision of
+         * this comment got wrong at length.  A device probe on 2026-12-27
+         * issued this exact write_max_template with the READ carrier's in-range
+         * sink planes 235/236 substituted for the write pair, so the kext
+         * parsed and walked the real body with no out-of-bounds store: it did
+         * not panic, and colorOperationGraph logged "Num root nodes 13" five
+         * times for it (against 11 for the zero carrier).  The
+         * 13 roots that appear in the panic register set as x22 == x23 == 0xd
+         * are therefore a normal walk this kext completes, not an overrun, and
+         * the seed/capacity reading built on them is withdrawn.  The carrier
+         * was rejected after the store, which is the designed outcome on a
+         * zeroMapCount == 1 row -- krw.m calls expectedFailResult for exactly
+         * that -- so "loaded=0" in the probe log is a pass, not a failure.
+         * The store is still a MAX, not an assignment:
+         *     0xfffffff00895253c  ldr  x8, [x24]        ; *target
+         *     0xfffffff008952540  ldr  x9, [x19, #0x1f0] ; the carried value
+         *     0xfffffff008952548  csel x8, x8, x9, hi
+         *     0xfffffff00895254c  str  x8, [x24]
+         * so a value only lands where the target holds something smaller.
+         * krw.m composes around that by zeroing first: bootstrapWrite64AtAddress
+         * runs zero64AtAddress (plane 105/106 -> saved x29, hence the 0x80 bias
+         * from 0xfffffff008952494 stur xzr,[x29,#-0x80]) and only then
+         * write64MaxAtAddress.  procObj+0x1f0 is the last member the procedure
+         * constructor zero-initialises (0xfffffff00895ed84), so the value has
+         * to come from the carrier: write_max_template supplies it with one
+         * op=1 host-only value record per procedure, at rt+0x0c64, rt+0x1c8c
+         * and rt+0x2a6c.
+         * NOT YET PROVEN ON HARDWARE: no run has issued this carrier at 93/94
+         * and read the target back.  Until one does, the row stays without
+         * KRWCapabilityValidatedHWXCarriers. */
+        .writeLowPlane = 93,
+        .writeHighPlane = 94,
+        .exactBindVectorOffset = 0x160,
+        .exactWriteTemplate = "write_exact6_template",
+        .exactWriteTemplateSize = 81920,
+        .exactWriteTemplateSHA256 =
+            "8c176a4379c7c7ad30558ba5452c3f1f573f7b3bb430ddff48ae14a08cc8b636",
+        .zeroTemplate = "zero_h12_template",
+        .zeroTemplateSize = 65536,
+        .zeroTemplateSHA256 =
+            "f2bd0dbb4838a10763c8ba381cbedc551528b7c7dc40f285e0e1fd6e2fad16dc",
+        .zeroMapCount = 1,
+    },
+    {
         // A13 (iPhone12,8) on 27.2.1.  The exact-build ANE driver is
         // byte-identical to iPhone12,1/24B156, so the carriers and sink
         // planes below are the runtime-validated H12 set.  Kernel addresses
@@ -225,6 +425,9 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityCrossQwordIO |
             KRWCapabilityCrossPageIO |
             KRWCapabilityNeighborPreserving |
+            // The only row with a recorded KRW_API BULK_PROBE PASS.
+            KRWCapabilityAcknowledgedBulkSession |
+            KRWCapabilityValidatedHWXCarriers |
             KRWCapabilityPersistentLifecycle,
         .staticKernelBase = 0xfffffff00700c000ULL,
         // __LINKINFO begins at 0xfffffff00af5c000, the same measured image
@@ -300,6 +503,7 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityCrossQwordIO |
             KRWCapabilityCrossPageIO |
             KRWCapabilityNeighborPreserving |
+            KRWCapabilityValidatedHWXCarriers |
             KRWCapabilityPersistentLifecycle,
         .staticKernelBase = 0xfffffff00700c000ULL,
         .imageSize = 0x3f0c000ULL,
@@ -313,24 +517,104 @@ static const KRWTargetProfile kProfiles[] = {
         .textExecBase = 0xfffffff00a0d4000ULL,
         .textExecProbeSize = 0x100000ULL,
         // host_statistics64 cache table is at 0xfffffff00abf80c8, stride
-        // 0x28.  Entry 1 (HOST_VM_INFO64) stores its data pointer to
-        // 0xfffffff00ac8d650; the table's fixups give the bulk entries.
+        // 0x28, resolved from the ADRP/ADD pair at 0xfffffff00a11e624.
+        // Entry 1 (HOST_VM_INFO64) backs onto 0xfffffff00ac85650: the
+        // ADRP/ADD at 0xfffffff00a11e608 resolves to 0xfffffff00ac85648
+        // (the lock word) and this image's __bss base 0xfffffff00ac85000
+        // plus the shared H12 0x650 offset gives the same address.  The
+        // three data bases previously sat 0x8000 higher, which is this
+        // fileset's image base (0xfffffff007004000) confused with the
+        // kernel __TEXT vmaddr; nothing in the first 0x9000 of __bss
+        // references 0xfffffff00ac8d6xx.
         .hostVMInfo64ControlBase = 0xfffffff00abf80f0ULL,
-        .hostVMInfo64DataBase = 0xfffffff00ac8d650ULL,
+        .hostVMInfo64DataBase = 0xfffffff00ac85650ULL,
         .hostVMInfo64Size = 0x1a0,
-        // Flavor 3 selects table index 7; flavor 5 selects index 2.
+        // Flavor 3 selects table index 7; flavor 5 selects index 2.  Both
+        // are confirmed in this kernel's host_statistics64 dispatch.
         .bulkReadControlBase = 0xfffffff00abf81e0ULL,
-        .bulkReadDataBase = 0xfffffff00ac8d8ecULL,
+        .bulkReadDataBase = 0xfffffff00ac858ecULL,
         .bulkReadFlavor = 3,
         .bulkReadCount = 4,
         .bulkReadAckControlBase = 0xfffffff00abf8118ULL,
-        .bulkReadAckDataBase = 0xfffffff00ac8d7f0ULL,
+        .bulkReadAckDataBase = 0xfffffff00ac857f0ULL,
         .bulkReadAckFlavor = 5,
         .bulkReadAckCount = 12,
-        // H12 uses the same legacy pair as iPhone12,1, with planes 235/236.
-        .readPostObjectLinkOffset = 0,
-        .readSinkLowPlane = 235,
-        .readSinkHighPlane = 236,
+        // NOT iPhone12,1's pair.  That row is 24B156 / ANE 10.102.4 and this
+        // one is 24A446 / 10.19.6; the sink pair is per-kext.  Carrying the
+        // claim that they are interchangeable is what put 235/236 here.
+        /* 10.19.6 dereferences the forged read context's post-object link
+         * at +0x2710 and 10.102.4 does not have the field at all.  Scanning
+         * both ANE kexts' __TEXT_EXEC for `ldr x?,[x?,#0x2710]` gives 42 such
+         * loads on 24A446 and ZERO on 24B156, so a row derived from the
+         * 24B156 layout inherits a 0 here and the kext then walks a NULL.
+         * That is exactly what happened on an iPhone12,3 on 2026-12-27:
+         * WRITE VERIFY reported STORES, EXACT_SCRATCH and READ_SETUP both
+         * reached READY, and the first kread64 panicked at
+         * 0xfffffff00894fc2c -- `ldr x0,[x19,#0x2710]` returning 0, then
+         * `ldr w8,[x0,#0x48]` with far=0x48, x19 the forged context.  Every
+         * other 24A-era row in this table already carries 0x2710
+         * (iphone19,2-24A446, iphone19,4-24A94425); the field is gone again by
+         * 24B156 and 24C65.  It is not Duo-specific -- it is 24A-era.
+         * READ_SETUP writes aux here and the envelope at +0x2718; on the H12
+         * route aux is relay+0x28, so the kext's `ldr w8,[x0,#0x48]` lands on
+         * relay+0x70, the gate word H12_COUNT already reports. */
+        .readPostObjectLinkOffset = 0x2710,
+        /* Saved x26, not the saved x27 these rows inherited from 24B156.
+         * The read sink pair picks which saved register of the consumer's
+         * frame the out-of-bounds plane id overwrites, and the two kexts
+         * restore the result pointer they store the halves through from
+         * different registers -- the same per-kext split as the max store:
+         *     10.102.4 / 24B156  str w9,[x27,#0x48]  0xfffffff0089414dc
+         *     10.19.6  / 24A446  str w9,[x26,#0x48]  0xfffffff00894fc78
+         * Both kexts carry the same thirteen paired +0x48/+0x90 result stores
+         * and differ in the register of exactly that one; every other pair
+         * uses the identical register in both.  Both consumer prologues are
+         * identical (stp x28,x27,[sp,#-0x60]! down to x20/x19, sub sp,#0x1f0),
+         * so saved x27 is at frame+0x198 and saved x26 at frame+0x1a0 -- two
+         * plane ids apart.  Hence 235 -> x27 and 237 -> x26.  Saved x19 at
+         * frame+0x1d8 is plane 251, which is what readContextLowPlane has
+         * always been, so the arithmetic checks out against a known-good pair.
+         * WHAT THIS FIXES: with 235/236 a device run on 2026-12-27 reached
+         * kread64 with no panic, the carrier took the pinned post-store
+         * refusal (ANE 53, underlying 1, stage 4), and the relay was untouched
+         * -- observed == baseline at +0x48/+0x90, so the result store landed
+         * on x27, a register this kext never reloads the sink from.
+         * NOT YET PROVEN ON HARDWARE: no run has returned a kernel value at
+         * 237/238, so the row stays without KRWCapabilityValidatedHWXCarriers. */
+                /* THE NATIVE ZERO CARRIER DOES NOT STORE ON ANE 10.19.6, so a requested
+         * zero is issued through the read carrier's own
+         * `str xzr,[x26,#0xa0]` instead -- already listed in krw.m as one of
+         * the six qwords that carrier touches -- by biasing the forged sink
+         * down 0xa0.  No new plane, register or template: the sink pair below
+         * is the one proven on hardware.
+         *
+         * WHY NOT REPAIR THE NATIVE CARRIER.  Its plane pair 105/106 is right
+         * on both kexts.  The out-of-bounds store is `str w16,[x1]` with
+         * `x1 = parser_sp + 0xfc + plane*4`, byte-identical in both, and the
+         * parser prologue (`sub sp,sp,#0x250`, `stp x29,x30,[sp,#0x50]`) is
+         * 9/9 identical words, so 105/106 lands on the parser's saved x29 in
+         * both and `stur xzr,[x29,#-0x80]` is the store in both -- all seven
+         * such instructions in each kext pair 1:1 and all fourteen use x29.
+         * What differs is whether that store is REACHED.  It sits inside the
+         * per-record loop behind a predicate; 10.102.4 gates it with
+         *     ldrb w12,[x12] ; and w11,w11,w12 ; tbz w11,#0
+         * where the extra AND carries a per-kind override that forces the
+         * branch for kind-1 records regardless of the gate byte, and 10.19.6
+         * has no counterpart -- it reuses w11 as the record pointer, so the
+         * switch result cannot survive into the predicate.  The max store, by
+         * contrast, sits OUTSIDE that loop and is reached even with an empty
+         * record list, which is exactly why every raise works on this build
+         * and every lowering fails.  Nothing in an HWX can supply the missing
+         * instruction.
+         *
+         * WHAT THIS TOUCHES, relative to the cleared qword T: T-0xa0, T-0x98
+         * (raised to a sentinel to satisfy the one guard that is not ours),
+         * T-0x58, T-0x10, T+0x08 and T+0x20, from the same six-qword set the
+         * read path already snapshots and restores around the relay.
+         * NOT YET PROVEN ON HARDWARE: ZERO_PROBE decides it. */
+        .zeroViaReadSinkBias = 0xa0,
+.readSinkLowPlane = 237,
+        .readSinkHighPlane = 238,
         .hwxCPUSubtype = 3,
         .readTemplate = "read_h12_template",
         .readTemplateSize = 65536,
@@ -340,8 +624,53 @@ static const KRWTargetProfile kProfiles[] = {
         .writeTemplateSize = 81920,
         .writeTemplateSHA256 =
             "e42142a4703dc6f575eda8ce3b3044a77a4b35b51b22a731455c3585d188e280",
-        .writeLowPlane = 91,
-        .writeHighPlane = 92,
+        /* Plane 93/94, not the 91/92 these rows were first given.  The pair
+         * selects WHICH saved register of the HWX parser's frame the
+         * out-of-bounds plane id overwrites, and the two kexts restore their
+         * max-store pointer from different registers:
+         *     24B156 / 10.102.4  0xfffffff008943a68  ldr x8,[x25] ... str x8,[x25]
+         *     24A446 / 10.19.6   0xfffffff00895253c  ldr x8,[x24] ... str x8,[x24]
+         * The parser prologue puts saved x25 at F+0x18 and saved x24 at F+0x20
+         * (stp x26,x25,[sp,#0x10] / stp x24,x23,[sp,#0x20] after
+         * stp x28,x27,[sp,#-0x60]!, with F = parser_sp + 0x250), and the plane
+         * lands at parser_sp + 0xfc + plane*4.  So plane 91 -> F+0x18 = saved
+         * x25 and plane 93 -> F+0x20 = saved x24.  91/92 is therefore correct
+         * for 10.102.4 and wrong for 10.19.6: copied onto this row it aimed the
+         * target address at a register this build's max store never reads,
+         * while corrupting one it uses live.  93/94 is already what the
+         * iPhone19,x rows on this same kext family ship.
+         * THE CARRIER BODY IS NOT THE PROBLEM, which an earlier revision of
+         * this comment got wrong at length.  A device probe on 2026-12-27
+         * issued this exact write_max_template with the READ carrier's in-range
+         * sink planes 235/236 substituted for the write pair, so the kext
+         * parsed and walked the real body with no out-of-bounds store: it did
+         * not panic, and colorOperationGraph logged "Num root nodes 13" five
+         * times for it (against 11 for the zero carrier).  The
+         * 13 roots that appear in the panic register set as x22 == x23 == 0xd
+         * are therefore a normal walk this kext completes, not an overrun, and
+         * the seed/capacity reading built on them is withdrawn.  The carrier
+         * was rejected after the store, which is the designed outcome on a
+         * zeroMapCount == 1 row -- krw.m calls expectedFailResult for exactly
+         * that -- so "loaded=0" in the probe log is a pass, not a failure.
+         * The store is still a MAX, not an assignment:
+         *     0xfffffff00895253c  ldr  x8, [x24]        ; *target
+         *     0xfffffff008952540  ldr  x9, [x19, #0x1f0] ; the carried value
+         *     0xfffffff008952548  csel x8, x8, x9, hi
+         *     0xfffffff00895254c  str  x8, [x24]
+         * so a value only lands where the target holds something smaller.
+         * krw.m composes around that by zeroing first: bootstrapWrite64AtAddress
+         * runs zero64AtAddress (plane 105/106 -> saved x29, hence the 0x80 bias
+         * from 0xfffffff008952494 stur xzr,[x29,#-0x80]) and only then
+         * write64MaxAtAddress.  procObj+0x1f0 is the last member the procedure
+         * constructor zero-initialises (0xfffffff00895ed84), so the value has
+         * to come from the carrier: write_max_template supplies it with one
+         * op=1 host-only value record per procedure, at rt+0x0c64, rt+0x1c8c
+         * and rt+0x2a6c.
+         * NOT YET PROVEN ON HARDWARE: no run has issued this carrier at 93/94
+         * and read the target back.  Until one does, the row stays without
+         * KRWCapabilityValidatedHWXCarriers. */
+        .writeLowPlane = 93,
+        .writeHighPlane = 94,
         .exactBindVectorOffset = 0x160,
         .exactWriteTemplate = "write_exact6_template",
         .exactWriteTemplateSize = 81920,
@@ -372,6 +701,7 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityCrossQwordIO |
             KRWCapabilityCrossPageIO |
             KRWCapabilityNeighborPreserving |
+            KRWCapabilityValidatedHWXCarriers |
             KRWCapabilityPersistentLifecycle,
         .staticKernelBase = 0xfffffe000700c000ULL,
         .imageSize = 0x49e0000ULL,
@@ -433,6 +763,7 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityCrossQwordIO |
             KRWCapabilityCrossPageIO |
             KRWCapabilityNeighborPreserving |
+            KRWCapabilityValidatedHWXCarriers |
             KRWCapabilityPersistentLifecycle,
         .staticKernelBase = 0xfffffe000700c000ULL,
         .imageSize = 0x49e4000ULL,

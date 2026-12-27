@@ -1,6 +1,7 @@
 #import "transport.h"
 
 #import <dlfcn.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <errno.h>
 #import <fcntl.h>
 #import <mach/mach_time.h>
@@ -106,25 +107,57 @@ static NSString *KRWSysctlString(const char *name) {
     return [NSString stringWithUTF8String:bytes];
 }
 
-static BOOL KRWNeedsH12CloneTransport(void) {
+// Both model-admission quirks below are keyed by the exact device and build,
+// so they are listed as pairs rather than as a machine test joined to a build
+// test: a missing pair is then visible as a missing row.
+static BOOL KRWMatchesMachineBuildPair(const char *const pairs[][2],
+                                       size_t count) {
     NSString *machine = KRWSysctlString("hw.machine");
     NSString *build = KRWSysctlString("kern.osversion");
+    if (!machine || !build) return NO;
+    for (size_t index = 0; index < count; ++index) {
+        if ([machine isEqualToString:@(pairs[index][0])] &&
+            [build isEqualToString:@(pairs[index][1])])
+            return YES;
+    }
+    return NO;
+}
+
+static BOOL KRWNeedsH12CloneTransport(void) {
     // A13 H12 targets need the compiler-clone route: the direct precompiled
-    // loader rejects their carrier at program create.
-    return ([machine isEqualToString:@"iPhone12,1"] &&
-            [build isEqualToString:@"24B156"]) ||
-        ([machine isEqualToString:@"iPhone12,3"] &&
-         [build isEqualToString:@"24B156"]) ||
-        ([machine isEqualToString:@"iPhone12,8"] &&
-         ([build isEqualToString:@"24A446"] ||
-          [build isEqualToString:@"24B156"]));
+    // loader rejects their carrier at program create. The rejection is the
+    // userspace chain "_ANEMachoPatcher: Failed to patch Mach-O file" ->
+    // "ANE_ProgramCreate DoProgramCreate failed: 0xe00002bd" ->
+    // "ANEProgramCreate() failed ret=0x1", surfacing as
+    // com.apple.appleneuralengine code 53 with underlying status 1, which is
+    // indistinguishable from the pinned post-store rejection in the per-op
+    // log line. Every A13 row belongs here; none has loaded the direct
+    // precompiled carrier.
+    static const char *const pairs[][2] = {
+        {"iPhone12,1", "24B156"},
+        {"iPhone12,3", "24A446"},
+        {"iPhone12,3", "24B156"},
+        {"iPhone12,8", "24A446"},
+        {"iPhone12,8", "24B156"},
+    };
+    return KRWMatchesMachineBuildPair(pairs,
+                                      sizeof(pairs) / sizeof(pairs[0]));
 }
 
 static BOOL KRWNeedsLegacyMPSDialectVersion(void) {
     // 24A446's ANE compiler ships the MPS dialect at 1.3.13; the pinned
-    // envelope was emitted against 1.3.14 and is rejected as too new.
-    return [KRWSysctlString("hw.machine") isEqualToString:@"iPhone12,8"] &&
-        [KRWSysctlString("kern.osversion") isEqualToString:@"24A446"];
+    // envelope was emitted against 1.3.14 and is rejected as too new. This is
+    // a property of the build's compiler, not of the device: both A13 rows on
+    // 24A446 carry the same AppleH11ANEInterface 10.19.6, whose __TEXT_EXEC
+    // is identical once ADRP/ADD and load-store immediates are normalized.
+    // It is still listed per device, because the H18 and A17 rows on this
+    // build were validated without it.
+    static const char *const pairs[][2] = {
+        {"iPhone12,3", "24A446"},
+        {"iPhone12,8", "24A446"},
+    };
+    return KRWMatchesMachineBuildPair(pairs,
+                                      sizeof(pairs) / sizeof(pairs[0]));
 }
 
 static NSLock *KRWLoadJournalLock(void) {
@@ -301,6 +334,41 @@ static id KRWSafeValue(id object, NSString *key) {
     }
 }
 
+/* ANECompilerService builds the compiler's inputs dictionary itself: at
+ * 0x10002cef8/0x10002cf20 it calls setObject:forKeyedSubscript: with
+ * @"OutputFileName"/@"OutputFilePath", naming the product with
+ * stringWithFormat:@"%@.tmp". It never reads those keys back out of
+ * compiler_options.plist, so no option this app can pass moves the daemon's
+ * output out of aned's own cache, which the app is refused outright
+ * ("deny(1) file-read-metadata .../com.apple.aned/clones/..."). But
+ * ANECompiler.framework exports the same entry point the service calls, and
+ * AppleNeuralEngine hard-links that framework, so it is already mapped once
+ * -startWithError: dlopens AppleNeuralEngine. Called here, the output path is
+ * ours. */
+typedef int (*KRWANECCompileFn)(CFDictionaryRef inputs,
+                                CFDictionaryRef options,
+                                void (^completion)(int, CFDictionaryRef));
+
+static KRWANECCompileFn KRWANECCompile(BOOL *neededDLOpen) {
+    static KRWANECCompileFn fn;
+    static BOOL viaDLOpen;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fn = (KRWANECCompileFn)dlsym(RTLD_DEFAULT, "ANECCompile");
+        if (!fn) {
+            void *handle = dlopen("/System/Library/PrivateFrameworks/"
+                                  "ANECompiler.framework/ANECompiler",
+                                  RTLD_NOW | RTLD_LOCAL);
+            if (handle) {
+                fn = (KRWANECCompileFn)dlsym(handle, "ANECCompile");
+                viaDLOpen = (fn != NULL);
+            }
+        }
+    });
+    if (neededDLOpen) *neededDLOpen = viaDLOpen;
+    return fn;
+}
+
 static BOOL KRWHydrateClonedModel(
     id model, NSDictionary *attributes, uint64_t programHandle,
     uint64_t intermediateHandle, char queueDepth, uint32_t numInputs,
@@ -451,6 +519,7 @@ static BOOL KRWDirectLoadClonedModel(
     BOOL _useH12CloneTransport;
     BOOL _stopReadRetriesAfterObservedStore;
     BOOL _started;
+    NSMutableArray<NSString *> *_cloneProductSummaries;
 }
 @end
 
@@ -458,6 +527,25 @@ static BOOL KRWDirectLoadClonedModel(
 
 - (unsigned int)qos {
     return _qos;
+}
+
+/* What the on-device ANE compiler left beside the carrier, for the caller to
+ * put in front of the user. The load journal records the same thing, but a
+ * harvest run is read from the probe log, so the engine needs it too. */
+- (void)recordCloneProductSummary:(NSString *)summary {
+    if (!summary.length) return;
+    @synchronized (self) {
+        if (!_cloneProductSummaries) {
+            _cloneProductSummaries = [NSMutableArray array];
+        }
+        [_cloneProductSummaries addObject:summary];
+    }
+}
+
+- (NSArray<NSString *> *)cloneProductSummaries {
+    @synchronized (self) {
+        return _cloneProductSummaries ? [_cloneProductSummaries copy] : @[];
+    }
 }
 
 - (void)beginBufferedJournal {
@@ -915,6 +1003,118 @@ static BOOL KRWDirectLoadClonedModel(
         return nil;
     }
 
+    /* Run the compiler in-process so this app, not aned, names the output
+     * directory. This compiles and writes files only: it loads nothing into
+     * the kernel and does not touch the load path below, so it cannot panic.
+     * Both h12 carriers record `-t h12` and `--bss-limit=-1`, so pass the
+     * literal target and leave BSSLimit unset rather than mirroring what the
+     * service injects, and name the product model.hwx rather than the
+     * service's own two-phase %@.tmp. Output goes to Documents, not the
+     * package, which every error path below tears down. */
+    NSString *outputDirectory = [NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES).firstObject
+        stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"h12-anec-%04lu",
+                (unsigned long)sequence]];
+    [fileManager removeItemAtPath:outputDirectory error:nil];
+    [fileManager createDirectoryAtPath:outputDirectory
+           withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSDictionary *compilerInputs = @{
+        @"InputNetworks": @[@{
+            @"NetworkSourceFileName": @"main_ANE_region_0_0.bc.mlir",
+            @"NetworkSourcePath": [packageURL.path
+                stringByAppendingString:@"/"],
+        }],
+        @"OutputFileName": @"model.hwx",
+        @"OutputFilePath": [outputDirectory stringByAppendingString:@"/"],
+    };
+    NSDictionary *directOptions = @{
+        @"TargetArchitecture": @"h12",
+        @"OptionsFilePath": compilerURL.path,
+    };
+
+    BOOL neededDLOpen = NO;
+    KRWANECCompileFn directCompile = KRWANECCompile(&neededDLOpen);
+    __block NSDictionary *directAttributes = nil;
+    __block int directStatus = -1;
+    int directRC = -1;
+    if (directCompile) {
+        directRC = directCompile(
+            (__bridge CFDictionaryRef)compilerInputs,
+            (__bridge CFDictionaryRef)directOptions,
+            ^(int status, CFDictionaryRef resultAttributes) {
+                directStatus = status;
+                if (resultAttributes) {
+                    directAttributes =
+                        [(__bridge NSDictionary *)resultAttributes copy];
+                }
+            });
+    }
+    Class deviceInfoClass = NSClassFromString(@"_ANEDeviceInfo");
+    NSString *directLine = [NSString stringWithFormat:
+        @"DIRECT_COMPILE seq=%lu sym=%d dlopen=%d rc=%d status=%d "
+         "derived=%@|%@|%@ out=%@ errors=%@",
+        (unsigned long)sequence, directCompile != NULL, neededDLOpen,
+        directRC, directStatus,
+        KRWSafeValue(deviceInfoClass, @"aneSubType") ?: @"<nil>",
+        KRWSafeValue(deviceInfoClass, @"aneSubTypeVariant") ?: @"<nil>",
+        KRWSafeValue(deviceInfoClass, @"aneSubTypeProductVariant") ?: @"<nil>",
+        outputDirectory,
+        directAttributes[@"ErrorList"]
+            ?: directAttributes[@"NetworkErrorList"] ?: @"<none>"];
+    KRWAppendLoadJournal(directLine);
+    [self recordCloneProductSummary:directLine];
+    for (NSString *produced in [[fileManager
+             contentsOfDirectoryAtPath:outputDirectory error:nil]
+             sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *producedPath =
+            [outputDirectory stringByAppendingPathComponent:produced];
+        NSFileHandle *producedHandle =
+            [NSFileHandle fileHandleForReadingAtPath:producedPath];
+        NSData *producedHead = [producedHandle readDataOfLength:16];
+        [producedHandle closeFile];
+        uint32_t producedMagic = 0, producedSubtype = 0;
+        if (producedHead.length >= 12) {
+            [producedHead getBytes:&producedMagic range:NSMakeRange(0, 4)];
+            [producedHead getBytes:&producedSubtype range:NSMakeRange(8, 4)];
+        }
+        /* SHA256 so a copy pulled off the device can be checked against what
+         * the device actually produced before anybody analyses it. */
+        NSData *producedData =
+            [NSData dataWithContentsOfFile:producedPath options:0 error:nil];
+        unsigned char producedDigest[CC_SHA256_DIGEST_LENGTH] = {0};
+        if (producedData) {
+            CC_SHA256(producedData.bytes, (CC_LONG)producedData.length,
+                      producedDigest);
+        }
+        NSMutableString *producedSHA = [NSMutableString string];
+        for (size_t di = 0; di < CC_SHA256_DIGEST_LENGTH; ++di) {
+            [producedSHA appendFormat:@"%02x", producedDigest[di]];
+        }
+        NSString *producedLine = [NSString stringWithFormat:
+            @"DIRECT_PRODUCT seq=%lu name=%@ bytes=%@ magic=0x%08x "
+             "cpusubtype=%u%@ sha256=%@ path=%@",
+            (unsigned long)sequence, produced,
+            [fileManager attributesOfItemAtPath:producedPath
+                                          error:nil][NSFileSize] ?: @"?",
+            producedMagic, producedSubtype,
+            producedMagic == 0xbeefface ? @" hwx=yes" : @" hwx=no",
+            producedSHA, producedPath];
+        KRWAppendLoadJournal(producedLine);
+        [self recordCloneProductSummary:producedLine];
+        /* A later row in this same run can panic the device, so the product
+         * has to be on disk, not in the page cache. */
+        int producedFD = open(producedPath.fileSystemRepresentation, O_RDONLY);
+        if (producedFD >= 0) {
+            KRWFullSync(producedFD);
+            close(producedFD);
+        }
+    }
+    KRWSyncJournalDirectory(
+        [NSURL fileURLWithPath:outputDirectory isDirectory:YES]);
+    [self checkpointBatchedJournal];
+
     SEL modelSelector =
         NSSelectorFromString(@"modelAtURL:key:mpsConstants:");
     NSString *compileKey = [NSString stringWithFormat:
@@ -963,6 +1163,99 @@ static BOOL KRWDirectLoadClonedModel(
 
     NSString *cloneDirectory =
         [compiledInput stringByDeletingLastPathComponent];
+    /* The compiler that blesses this directory is the same one that produced
+     * the repository's native h12 carriers, and a native h12 write carrier is
+     * the one thing the offline builders cannot produce, so its output is worth
+     * recording wherever it lands. Look in the blessed directory, its parent
+     * and the package we handed over, since which of the three receives the
+     * compiler's own body is not something the interface documents. Listing and
+     * copying load nothing and change no behaviour. */
+    NSMutableArray<NSString *> *searchRoots = [NSMutableArray array];
+    for (NSString *root in @[cloneDirectory,
+                             [cloneDirectory stringByDeletingLastPathComponent],
+                             packageURL.path]) {
+        BOOL isDirectory = NO;
+        if (root.length && [fileManager fileExistsAtPath:root
+                                             isDirectory:&isDirectory] &&
+            isDirectory && ![searchRoots containsObject:root]) {
+            [searchRoots addObject:root];
+        }
+    }
+    for (NSString *searchRoot in searchRoots) {
+    for (NSString *entry in [[fileManager
+             contentsOfDirectoryAtPath:searchRoot error:nil]
+             sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *entryPath =
+            [searchRoot stringByAppendingPathComponent:entry];
+        BOOL entryIsDirectory = NO;
+        [fileManager fileExistsAtPath:entryPath isDirectory:&entryIsDirectory];
+        if (entryIsDirectory) continue;
+        NSNumber *size = [fileManager attributesOfItemAtPath:entryPath
+                                                      error:nil][NSFileSize];
+        NSFileHandle *handle =
+            [NSFileHandle fileHandleForReadingAtPath:entryPath];
+        NSData *head = [handle readDataOfLength:16];
+        [handle closeFile];
+        KRWAppendLoadJournal([NSString stringWithFormat:
+            @"CLONE_PRODUCT seq=%lu root=%@ name=%@ bytes=%@ head=%@",
+            (unsigned long)sequence, searchRoot.lastPathComponent, entry,
+            size ?: @"?",
+            head.length ? [head debugDescription] : @"<empty>"]);
+        uint32_t magic = 0, cpu = 0, sub = 0;
+        if (head.length >= 12) {
+            [head getBytes:&magic range:NSMakeRange(0, 4)];
+            [head getBytes:&cpu range:NSMakeRange(4, 4)];
+            [head getBytes:&sub range:NSMakeRange(8, 4)];
+        }
+        NSString *summary = [NSString stringWithFormat:
+            @"name=%@ bytes=%@ magic=0x%08x cputype=0x%x cpusubtype=%u%@",
+            entry, size ?: @"?", magic, cpu, sub,
+            magic == 0xbeefface ? @" hwx=yes" : @" hwx=no"];
+        if ([entry.pathExtension isEqualToString:@"hwx"] &&
+            ![entry isEqualToString:@"carrier.H12.espresso.hwx"]) {
+            /* The compiler's own h12 output is the only native h12 body that
+             * exists anywhere on this device, and the clone directory is torn
+             * down with the package. Keep a copy where file sharing can reach
+             * it. This copies a file and loads nothing. */
+            NSString *keepDirectory = [NSSearchPathForDirectoriesInDomains(
+                NSDocumentDirectory, NSUserDomainMask, YES).firstObject
+                stringByAppendingPathComponent:@"clone-products"];
+            [fileManager createDirectoryAtPath:keepDirectory
+                   withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *keepPath = [keepDirectory
+                stringByAppendingPathComponent:[NSString stringWithFormat:
+                    @"%04lu-%@-%@", (unsigned long)sequence,
+                    searchRoot.lastPathComponent, entry]];
+            [fileManager removeItemAtPath:keepPath error:nil];
+            NSError *copyError = nil;
+            BOOL kept = [fileManager copyItemAtPath:entryPath
+                                             toPath:keepPath
+                                              error:&copyError];
+            /* The write carrier is issued moments after this and panics the
+             * device on an unproven row, so the copy has to be on disk before
+             * that, not in the page cache. */
+            if (kept) {
+                int fd = open(keepPath.fileSystemRepresentation, O_RDONLY);
+                if (fd >= 0) {
+                    KRWFullSync(fd);
+                    close(fd);
+                }
+                KRWSyncJournalDirectory(
+                    [NSURL fileURLWithPath:keepPath isDirectory:NO]);
+            }
+            KRWAppendLoadJournal([NSString stringWithFormat:
+                @"CLONE_KEEP seq=%lu name=%@ kept=%d path=%@ error=%@",
+                (unsigned long)sequence, entry, kept, keepPath,
+                KRWErrorChain(copyError)]);
+            [self checkpointBatchedJournal];
+            summary = [summary stringByAppendingFormat:@" kept=%d path=%@%@",
+                kept, keepPath,
+                kept ? @"" : [@" error=" stringByAppendingString:
+                    KRWErrorChain(copyError)]];
+        }
+        [self recordCloneProductSummary:summary];
+    }
+    }
     NSString *clonedCarrierPath = [cloneDirectory
         stringByAppendingPathComponent:@"carrier.H12.espresso.hwx"];
     NSURL *clonedCarrierURL =
@@ -1095,6 +1388,28 @@ static BOOL KRWDirectLoadClonedModel(
                                          error:error];
             KRWAppendLoadJournal([NSString stringWithFormat:
                 @"READ_ADMISSION_DRAIN state=done tag=%@ ok=%d error=%@",
+                tag, drained,
+                drained ? @"none" : KRWErrorChain(error ? *error : nil)]);
+            if (!drained) return nil;
+        }
+        /* The composed write issues the zero carrier and then the max
+         * carrier. The zero carrier leaves a live ANE program whose unload
+         * needs this object's monitor, and the clone route runs its whole
+         * retry budget inside that monitor, so a max carrier refused on
+         * admission sleeps five times over without the unload it is waiting
+         * for ever being able to run. Drain here, outside the monitor, the
+         * way the read carrier already does during socket setup. This waits
+         * for the unload the transport would do anyway; it deliberately does
+         * not acknowledge the zero result, which would tear that program down
+         * at once and close the mapped-store window the composition needs. */
+        if ([tag hasPrefix:@"max-"] || [tag isEqualToString:@"maxq"]) {
+            KRWAppendLoadJournal([NSString stringWithFormat:
+                @"WRITE_ADMISSION_DRAIN state=begin tag=%@", tag]);
+            BOOL drained = [self
+                drainPendingUnloadsWithTimeout:KRWLoadAdmissionTimeout
+                                         error:error];
+            KRWAppendLoadJournal([NSString stringWithFormat:
+                @"WRITE_ADMISSION_DRAIN state=done tag=%@ ok=%d error=%@",
                 tag, drained,
                 drained ? @"none" : KRWErrorChain(error ? *error : nil)]);
             if (!drained) return nil;

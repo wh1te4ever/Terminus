@@ -39,6 +39,12 @@ typedef struct {
     uint32_t readPostObjectLinkOffset;
     uint32_t readSinkLowPlane;
     uint32_t readSinkHighPlane;
+    /* Nonzero on a build whose NATIVE zero carrier loads and stores nothing, as
+     * ANE 10.19.6 does: the bias, in bytes, from the read carrier's forged sink
+     * to the qword its own `str xzr,[sink,#0xa0]` clears.  Set it to 0xa0 and a
+     * requested zero is issued by biasing that proven sink down instead of by
+     * the native zero graph.  Zero means the native carrier is used. */
+    uint32_t zeroViaReadSinkBias;
     uint32_t hwxCPUSubtype;
 
     const char *readTemplate;
@@ -49,6 +55,18 @@ typedef struct {
     const char *writeTemplateSHA256;
     uint32_t writeLowPlane;
     uint32_t writeHighPlane;
+    // Byte offsets of the write carrier's mutable fields, for rows whose
+    // carrier is not the stock three-procedure write_max_template.  Zero means
+    // "use the write_max_template offsets", so every row built against that
+    // carrier needs none of these set.  A single-procedure carrier keeps the
+    // same field layout inside its one procedure, so only the base changes.
+    uint32_t writeLowPlaneOffset;
+    uint32_t writeAddressLowOffset;
+    uint32_t writeHighPlaneOffset;
+    uint32_t writeAddressHighOffset;
+    uint32_t writeGuardOffset;
+    uint32_t writeClearOffset;
+    uint32_t writeValueLowOffset;
     uint32_t exactBindVectorOffset;
     const char *exactWriteTemplate;
     size_t exactWriteTemplateSize;

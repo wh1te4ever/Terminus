@@ -26,10 +26,10 @@
 		A10000000000000000000021 /* assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000033 /* assets.xcassets */; };
 		A10000000000000000000022 /* kaslr_slide.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* kaslr_slide.c */; };
 		A10000000000000000000023 /* leak.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000037 /* leak.c */; };
-		A10000000000000000000024 /* appledb.m in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000039 /* appledb.m */; };
-		A10000000000000000000025 /* grabkernel.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003A /* grabkernel.m */; };
-		A10000000000000000000026 /* utils.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003B /* utils.m */; };
-		A10000000000000000000027 /* partial.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003F /* partial.m */; };
+		A10000000000000000000024 /* libgrabkernel2/src/appledb.m in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000039 /* libgrabkernel2/src/appledb.m */; };
+		A10000000000000000000025 /* libgrabkernel2/src/grabkernel.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003A /* libgrabkernel2/src/grabkernel.m */; };
+		A10000000000000000000026 /* libgrabkernel2/src/utils.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003B /* libgrabkernel2/src/utils.m */; };
+		A10000000000000000000027 /* partial/src/partial.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003F /* partial/src/partial.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -63,15 +63,15 @@
 		A20000000000000000000036 /* kaslr_log.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = kaslr_log.h; sourceTree = "<group>"; };
 		A20000000000000000000037 /* leak.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = leak.c; sourceTree = "<group>"; };
 		A20000000000000000000038 /* leak.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = leak.h; sourceTree = "<group>"; };
-		A20000000000000000000039 /* appledb.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = libgrabkernel2/src/appledb.m; sourceTree = "<group>"; };
-		A2000000000000000000003A /* grabkernel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = libgrabkernel2/src/grabkernel.m; sourceTree = "<group>"; };
-		A2000000000000000000003B /* utils.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = libgrabkernel2/src/utils.m; sourceTree = "<group>"; };
-		A2000000000000000000003C /* grabkernel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libgrabkernel2/include/grabkernel.h; sourceTree = "<group>"; };
-		A2000000000000000000003D /* appledb.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libgrabkernel2/include/appledb.h; sourceTree = "<group>"; };
-		A2000000000000000000003E /* utils.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libgrabkernel2/include/utils.h; sourceTree = "<group>"; };
-		A2000000000000000000003F /* partial.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = partial/src/partial.m; sourceTree = "<group>"; };
-		A20000000000000000000040 /* partial.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = partial/include/partial.h; sourceTree = "<group>"; };
-		A20000000000000000000041 /* partial_private.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = partial/include/partial_private.h; sourceTree = "<group>"; };
+		A20000000000000000000039 /* libgrabkernel2/src/appledb.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = libgrabkernel2/src/appledb.m; sourceTree = "<group>"; };
+		A2000000000000000000003A /* libgrabkernel2/src/grabkernel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = libgrabkernel2/src/grabkernel.m; sourceTree = "<group>"; };
+		A2000000000000000000003B /* libgrabkernel2/src/utils.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = libgrabkernel2/src/utils.m; sourceTree = "<group>"; };
+		A2000000000000000000003C /* libgrabkernel2/include/grabkernel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libgrabkernel2/include/grabkernel.h; sourceTree = "<group>"; };
+		A2000000000000000000003D /* libgrabkernel2/include/appledb.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libgrabkernel2/include/appledb.h; sourceTree = "<group>"; };
+		A2000000000000000000003E /* libgrabkernel2/include/utils.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libgrabkernel2/include/utils.h; sourceTree = "<group>"; };
+		A2000000000000000000003F /* partial/src/partial.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = partial/src/partial.m; sourceTree = "<group>"; };
+		A20000000000000000000040 /* partial/include/partial.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = partial/include/partial.h; sourceTree = "<group>"; };
+		A20000000000000000000041 /* partial/include/partial_private.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = partial/include/partial_private.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -91,8 +91,8 @@
 			isa = PBXGroup;
 			children = (
 				A40000000000000000000002 /* src */,
-				A40000000000000000000005 /* krw */,
-				A40000000000000000000007 /* kaslr */,
+				A40000000000000000000005 /* sources/krw */,
+				A40000000000000000000007 /* sources/kaslr */,
 				A40000000000000000000008 /* third_party */,
 				A40000000000000000000006 /* resources */,
 				A40000000000000000000003 /* Frameworks */,
@@ -110,7 +110,24 @@
 			path = src;
 			sourceTree = "<group>";
 		};
-		A40000000000000000000005 /* krw */ = {
+		A40000000000000000000003 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				A2000000000000000000000C /* UIKit.framework */,
+				A2000000000000000000000D /* IOKit.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A2000000000000000000000E /* Terminus.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000005 /* sources/krw */ = {
 			isa = PBXGroup;
 			children = (
 				A20000000000000000000005 /* krw.h */,
@@ -129,34 +146,6 @@
 			path = sources/krw;
 			sourceTree = "<group>";
 		};
-		A40000000000000000000007 /* kaslr */ = {
-			isa = PBXGroup;
-			children = (
-				A20000000000000000000035 /* kaslr_slide.h */,
-				A20000000000000000000034 /* kaslr_slide.c */,
-				A20000000000000000000036 /* kaslr_log.h */,
-				A20000000000000000000038 /* leak.h */,
-				A20000000000000000000037 /* leak.c */,
-			);
-			path = sources/kaslr;
-			sourceTree = "<group>";
-		};
-		A40000000000000000000008 /* third_party */ = {
-			isa = PBXGroup;
-			children = (
-				A2000000000000000000003C /* grabkernel.h */,
-				A2000000000000000000003D /* appledb.h */,
-				A2000000000000000000003E /* utils.h */,
-				A20000000000000000000039 /* appledb.m */,
-				A2000000000000000000003A /* grabkernel.m */,
-				A2000000000000000000003B /* utils.m */,
-				A20000000000000000000040 /* partial.h */,
-				A20000000000000000000041 /* partial_private.h */,
-				A2000000000000000000003F /* partial.m */,
-			);
-			path = third_party;
-			sourceTree = "<group>";
-		};
 		A40000000000000000000006 /* resources */ = {
 			isa = PBXGroup;
 			children = (
@@ -171,21 +160,32 @@
 			path = resources;
 			sourceTree = "<group>";
 		};
-		A40000000000000000000003 /* Frameworks */ = {
+		A40000000000000000000007 /* sources/kaslr */ = {
 			isa = PBXGroup;
 			children = (
-				A2000000000000000000000C /* UIKit.framework */,
-				A2000000000000000000000D /* IOKit.framework */,
+				A20000000000000000000035 /* kaslr_slide.h */,
+				A20000000000000000000034 /* kaslr_slide.c */,
+				A20000000000000000000036 /* kaslr_log.h */,
+				A20000000000000000000038 /* leak.h */,
+				A20000000000000000000037 /* leak.c */,
 			);
-			name = Frameworks;
+			path = sources/kaslr;
 			sourceTree = "<group>";
 		};
-		A40000000000000000000004 /* Products */ = {
+		A40000000000000000000008 /* third_party */ = {
 			isa = PBXGroup;
 			children = (
-				A2000000000000000000000E /* Terminus.app */,
+				A2000000000000000000003C /* libgrabkernel2/include/grabkernel.h */,
+				A2000000000000000000003D /* libgrabkernel2/include/appledb.h */,
+				A2000000000000000000003E /* libgrabkernel2/include/utils.h */,
+				A20000000000000000000039 /* libgrabkernel2/src/appledb.m */,
+				A2000000000000000000003A /* libgrabkernel2/src/grabkernel.m */,
+				A2000000000000000000003B /* libgrabkernel2/src/utils.m */,
+				A20000000000000000000040 /* partial/include/partial.h */,
+				A20000000000000000000041 /* partial/include/partial_private.h */,
+				A2000000000000000000003F /* partial/src/partial.m */,
 			);
-			name = Products;
+			path = third_party;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -271,10 +271,10 @@
 				A10000000000000000000003 /* transport.m in Sources */,
 				A10000000000000000000022 /* kaslr_slide.c in Sources */,
 				A10000000000000000000023 /* leak.c in Sources */,
-				A10000000000000000000024 /* appledb.m in Sources */,
-				A10000000000000000000025 /* grabkernel.m in Sources */,
-				A10000000000000000000026 /* utils.m in Sources */,
-				A10000000000000000000027 /* partial.m in Sources */,
+				A10000000000000000000024 /* libgrabkernel2/src/appledb.m in Sources */,
+				A10000000000000000000025 /* libgrabkernel2/src/grabkernel.m in Sources */,
+				A10000000000000000000026 /* libgrabkernel2/src/utils.m in Sources */,
+				A10000000000000000000027 /* partial/src/partial.m in Sources */,
 				A1000000000000000000000B /* target_profile.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -321,6 +321,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = XZEMGWJ3QJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(SRCROOT)/src",
@@ -336,7 +337,7 @@
 					"-lcompression",
 					"-lz",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.0xjohnny.Terminus;
+				PRODUCT_BUNDLE_IDENTIFIER = "kr.h4ck-0xjohnny.Terminus";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = iphoneos;
@@ -352,6 +353,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = XZEMGWJ3QJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(SRCROOT)/src",
@@ -367,7 +369,7 @@
 					"-lcompression",
 					"-lz",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.0xjohnny.Terminus;
+				PRODUCT_BUNDLE_IDENTIFIER = "kr.h4ck-0xjohnny.Terminus";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = iphoneos;

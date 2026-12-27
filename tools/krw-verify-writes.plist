@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- WRITE VERIFICATION, ON ITS OWN.  Copy this into the Terminus app's
+	     Documents directory AS krw-bringup.plist, replacing what is there.
+
+	     You usually do not need this.  A run on a row that does not carry
+	     KRWCapabilityValidatedHWXCarriers performs the same verification for
+	     itself before anything depends on it, so the plain tools/krw-bringup.plist
+	     already proves the store and then continues.  This file runs the check
+	     and stops, which is what you want when the next step would be a long
+	     one and you only care about the verdict.
+
+	     What it measures, and why each leg is shaped the way it is: the
+	     carrier's store is MONOTONIC.  Its consumer does
+
+	         ldr x8,[x24] ; cmp x8,x9 ; csel x8,x8,x9,hi ; str x8,[x24]
+
+	     i.e. *p = max(*p, v) unsigned.  A leg that asks it to LOWER a value
+	     cannot land whatever the kext does.  So every leg here raises:
+
+	       - A negative control FIRST, unfrozen: two reads 1.6 s apart must
+	         differ.  Without it a quiet device would make the next leg
+	         meaningless.
+	       - The freeze: timestamp up to ~0 and count up to 0x100, after which
+	         two reads 1.6 s apart must agree.
+	       - The leg that decides it: raise vm_statistics64.hits (the snapshot's
+	         +0x48, a counter that only climbs, and the lane the read path
+	         already returns its low half through) to 0x5445524d494e5553 and
+	         read it back out of the copyout.  Statistics only -- no pointer is
+	         touched, so a half-applied write cannot leave an address the
+	         kernel will follow.
+	       - Then unfreeze, and check the kernel recomputed the lane.
+
+	     The run ends in failure code 96 either way and prints:
+
+	       WRITE VERIFY verdict=STORES        the primitive stores at an address
+	                                         of our choosing on this kext.
+	       WRITE VERIFY verdict=FREEZE-ONLY   the control record took the write
+	                                         but the lane did not.
+	       WRITE VERIFY verdict=INCONCLUSIVE  a leg could not be raised, so
+	                                         nothing was measured.
+	       WRITE VERIFY verdict=NO-STORE      nothing landed.
+
+	     Send back krw-probe.txt and write-verify.txt. -->
+	<key>enabled</key>
+	<true/>
+	<key>verifyWrites</key>
+	<true/>
+</dict>
+</plist>

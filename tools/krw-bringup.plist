@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- BRING-UP RUN.  Copy this into the Terminus app's Documents directory
+	     AS krw-bringup.plist, replacing whatever is there.
+
+	     The switch alone is all a bring-up run needs.  On a row that does not
+	     carry KRWCapabilityValidatedHWXCarriers the run first proves its own
+	     write primitive -- see tools/krw-verify-writes.plist for what that
+	     measures -- and only continues once a store has actually been read
+	     back.  If it cannot confirm one it stops with code 97 rather than
+	     forging a read context out of writes nobody observed, which is what
+	     NULL-dereferenced the kernel at AppleH11ANEInterface
+	     0xfffffff00894fc2c.
+
+	     Look for these lines in krw-probe.txt, in order:
+
+	       WRITE VERIFY verdict=STORES ...   the primitive stores; the run goes on
+	       EXACT_SCRATCH ...                 the forged context is being built
+	       READ_SETUP ... READY              the read context is up
+	       KRW_API PASS                      read and write are both live
+
+	     Other knobs, one at a time and never with this one: "harvest" collects
+	     the on-device compiler's products and stops before the carrier;
+	     "verifyWrites" runs the write verification and stops;
+	     "probeWritePlanes" forces the benign loadability probe. -->
+	<key>enabled</key>
+	<true/>
+</dict>
+</plist>
