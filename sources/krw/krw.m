@@ -4198,6 +4198,37 @@ static void KSLideLogToContext(void *opaque, const char *message) {
 - (BOOL)bootstrapRead64AtAddress:(uint64_t)address
                             value:(uint64_t *)value
                             error:(NSError **)error {
+    // BATCH THE DURABLE LOG FOR THE WHOLE READ.  emit: (krw.m:1342) sends every
+    // single line through DurableAppendLine, which is open + write + fsync +
+    // F_FULLFSYNC + an fsync of the parent directory -- about 30 ms a line on
+    // this device.  A read emits roughly twenty of them, and the carrier loads
+    // inside it each write a journal line the same way.  None of that is
+    // needed line-by-line: the engine already has the two hooks that hold the
+    // lines in memory and write them once, and fail: (krw.m:1366) flushes them
+    // on every failure path, so a panic still leaves the transcript on disk.
+    // Nested reads keep the outer batch -- only the outermost one flushes.
+    const BOOL batchThisRead = !_bootstrapBufferedLogging &&
+                               !_bulkReadBufferedLogging && !_suppressLogging;
+    if (batchThisRead) {
+        _bootstrapBufferedLogging = YES;
+        [_transport beginBatchedJournal];
+    }
+    @try {
+        return [self bootstrapRead64Unbatched:address value:value error:error];
+    } @finally {
+        if (batchThisRead) {
+            [_transport endBatchedJournal];
+            if (_bootstrapBufferedLogging) {
+                _bootstrapBufferedLogging = NO;
+                [self flushTranscriptDurably];
+            }
+        }
+    }
+}
+
+- (BOOL)bootstrapRead64Unbatched:(uint64_t)address
+                            value:(uint64_t *)value
+                            error:(NSError **)error {
     uint64_t readStart = mach_absolute_time();
     if (!self.ready && ![self initializeWithError:error]) return NO;
     if (![self prepareReadContextForTarget:address error:error]) return NO;
@@ -4312,7 +4343,16 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     }
 
     NSData *relayBefore = primeSnapshot;
-    if (!_readPrimeOnly) {
+    // A REQUESTED ZERO NEVER REACHES THE RELAY, SO DO NOT FREEZE THE CACHE FOR
+    // IT.  The zero-via-sink leg returns at the carrier (krw.m:4417) before
+    // relayBefore is read, before the baseline comparison and before the
+    // restore loop: its sink is in scratch, not in the HOST_VM_INFO64 record.
+    // Freezing costs two max loads -- about 3.9 s measured -- for a leg that
+    // cannot observe the cache, and it also leaves the shared VM statistics
+    // frozen until the next read rearms them.  _zeroViaSinkTarget is set at
+    // krw.m:2892 before this runs and cleared at 2897 after, so this is only
+    // ever skipped on that one leg.  Every other caller still freezes.
+    if (!_readPrimeOnly && _zeroViaSinkTarget == 0) {
         NSError *freezeError = nil;
         BOOL freezeLast = [self write64MaxAtAddress:control
                                               value:UINT64_MAX
@@ -4456,6 +4496,7 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     BOOL resetCurrent = YES;
     BOOL resetLast = YES;
     BOOL controlsRearmed = NO;
+    uint64_t finalUnfreezeMs = 0;
     NSError *resetCurrentError = nil;
     NSError *resetLastError = nil;
     const BOOL profileReadOnly =
@@ -4650,7 +4691,14 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                                                 error:&finalCurrentError];
             BOOL finalLast = [self zero64AtAddress:control
                                              error:&finalLastError];
-            if (finalCurrent && finalLast) usleep(900 * 1000);
+            if (finalCurrent && finalLast) {
+                // MEASURED, NOT FREE.  This settle has never been emitted, so
+                // every accounting of this row's fixed waits -- including the
+                // readme's -- has been one 900 ms sleep per read short.  Record
+                // it so the next run can price removing it.
+                finalUnfreezeMs = 900;
+                usleep(900 * 1000);
+            }
             resetCurrent = resetCurrent && finalCurrent;
             resetLast = resetLast && finalLast;
             controlsRearmed = finalCurrent && finalLast;
@@ -4660,9 +4708,11 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                 resetLastError = finalLastError;
             [self emit:[NSString stringWithFormat:
                 @"KREAD RESTORE_REFRESH profile=%s frozen=%d verified=%d "
-                @"controls_rearmed=%d skipped_zero_restores=%lu",
+                @"controls_rearmed=%d skipped_zero_restores=%lu "
+                @"final_unfreeze_ms=%llu",
                 _profile->identifier, refreshFreezeCurrent, restoreVerified,
-                controlsRearmed, (unsigned long)skippedZeroRestores]];
+                controlsRearmed, (unsigned long)skippedZeroRestores,
+                finalUnfreezeMs]];
         }
     }
     uint64_t restoreMs = ElapsedMilliseconds(restoreStart);

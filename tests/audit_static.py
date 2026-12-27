@@ -601,6 +601,20 @@ def main() -> None:
     assert "CANNOT DELIVER A LASTING ZERO" in api
     assert "@property(nonatomic, readonly) BOOL zeroNeedsExactRoute;" in read(
         KRW / "krw_internal.h")
+
+    # Timing. A read batches its durable transcript instead of fsyncing every
+    # line, a requested zero does not freeze a cache it cannot observe, and the
+    # fourth settle is reported rather than silent.
+    assert "- (BOOL)bootstrapRead64Unbatched:" in engine_src
+    assert "const BOOL batchThisRead = !_bootstrapBufferedLogging &&" in engine_src
+    assert "if (!_readPrimeOnly && _zeroViaSinkTarget == 0) {" in engine_src
+    assert "final_unfreeze_ms=%llu" in engine_src
+    assert "finalUnfreezeMs = 900;" in engine_src
+    # The no-go list has to survive in the prose, or it gets re-tried.
+    readme_prose = read(ROOT / "readme.md")
+    assert "What not to touch, with reasons" in readme_prose
+    assert "neighbouring qword as the\n  answer" in readme_prose
+    assert "There are four of those, not three" in readme_prose
     assert "50 RESTORE_RETRY rounds" in engine_init, (
         "the reason this work is dead must stay recorded with its evidence")
     assert engine_init.count(
@@ -836,10 +850,20 @@ def main() -> None:
     assert "endBulkReadSessionWithError" not in proof_api
 
     project = read(ROOT / "Terminus.xcodeproj" / "project.pbxproj")
-    assert "PRODUCT_BUNDLE_IDENTIFIER = com.0xjohnny.Terminus;" in project
+    # The bundle identifier belongs to whoever signs the build, so pin only the
+    # product suffix. Pinning the vendor prefix made this fail the moment the
+    # repo's owner set their own signing identity.
+    bundle_ids = set(re.findall(
+        r'PRODUCT_BUNDLE_IDENTIFIER = "?([^;"]+)"?;', project))
+    assert bundle_ids, "no PRODUCT_BUNDLE_IDENTIFIER in the project"
+    assert all(b.endswith(".Terminus") for b in bundle_ids), bundle_ids
     assert "name = Terminus;" in project
     assert "/Users/" not in project
-    assert "DEVELOPMENT_TEAM" not in project
+    # DEVELOPMENT_TEAM is whoever signs it, same as the bundle id above: the
+    # upstream project carries none, a device build needs one. Only assert it
+    # is not a path or an email, which would leak who built it.
+    for team in re.findall(r"DEVELOPMENT_TEAM = \"?([^;\"]*)\"?;", project):
+        assert "@" not in team and "/" not in team, team
     assert "preflight.m in Sources" not in project
     assert "kaslr_slide.c in Sources" in project
     assert "leak.c in Sources" in project

@@ -850,9 +850,48 @@ what goes away is a carrier load and a 900 ms settle for each of them.
 
 Still on the table, in order of size: amortising one relay restore across a
 multi-qword `kreadbuf` instead of one per qword (the three 0x18 reads cost
-~100 s each), and the fixed settles — 900 ms before the restore, 900 ms after,
-900 ms after the rearm — which are 2.7 s of every read and are not measured
-against anything.
+~100 s each), and the fixed settles. *There are four of those, not three.*
+Alongside the 900 ms before the restore, the 900 ms after and the 900 ms after
+the rearm, `krw.m` sleeps a fourth 900 ms at the final unfreeze, and that one
+emits nothing — so every accounting here, this paragraph included, was one
+sleep per read short until a census of the carrier loads caught it. It is now
+reported as `final_unfreeze_ms` on the `KREAD RESTORE_REFRESH` line. Four
+settles are 3.6 s of every read.
+
+Measuring the rest of the hot path moved most of the weight somewhere else
+again. A `write64_max` carrier load costs ~1822 ms against a `zero64` load's
+~423 ms, and the gap is not the carrier: `loadH12ClonedModelData` drains every
+pending unload before admitting any `max-`/`maxq` tag, unconditionally, and an
+unload ticket lives `KRWUnloadDelayNS` = 1500 ms. Seven max loads per read —
+two to freeze the cache, three to restore relay slots, two to rearm — put ten
+seconds of that drain in every read. The drain is load-bearing: it exists to
+stop a livelock between the retry budget and `performUnloadTicket`, which take
+the same monitor. Narrowing it to the max-after-max case is the single largest
+remaining win and also the one most likely to deadlock the transport, so it
+belongs in a run of its own.
+
+**What not to touch, with reasons.** Each of these looks like dead weight and
+is not:
+
+- *The relay+0 restore.* Dropping it saves ~2.4 s and trips the retry gate,
+  which then adds a composed pair and a 900 ms settle twice. Net loss.
+- *The retarget's composed clear.* 1185 ms, and the envelope slots are never
+  read back by anything — a wrong one returns a **neighbouring qword as the
+  answer** on a bare `kreadbuf` rather than failing. Exactly the wrong failure
+  mode for a read-heavy workload.
+- *The pre-restore and rearm settles.* The first protects the relay bytes the
+  carrier still writes; the second, brought forward, makes
+  `RelayBytesEqual(relayRearmed, relayRearmedCheck)` two reads of the same
+  static cache, so the code 39 gate becomes a tautology. Neither can poll
+  `host_statistics64` instead: the cache is unfrozen there and the request is
+  capped.
+- *Per-qword verification read-backs.* Three separate reviews have confirmed
+  these load-bearing. `write64_exact PASS` fires when the carrier is accepted,
+  not when memory changes.
+- *A "cache is already frozen" flag.* The same control record is frozen and
+  disarmed from six other places; a stale flag that skips a required freeze
+  lets the unfrozen cache recompute and the read copies out live statistics
+  instead of the carrier's store.
 
 **Still not proven on hardware:** nothing, for the primitive itself. What these
 rows still lack is `KRWCapabilityValidatedHWXCarriers`, pending a repeat of the
