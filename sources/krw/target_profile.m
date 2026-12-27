@@ -231,6 +231,14 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityCrossQwordIO |
             KRWCapabilityCrossPageIO |
             KRWCapabilityNeighborPreserving |
+            /* EARNED ON HARDWARE 2026-12-27: `KRW PROOF PASS total_ms=849133`
+             * on iPhone12,3 / 27.0.1 / 24A446 -- kreadbuf on kernel text,
+             * kwritebuf over a thirteen-byte span, the lowering through the
+             * read sink, and a byte-for-byte envelope restore.  Until this bit
+             * was granted the row refused to issue any carrier without
+             * krw-bringup.plist in the app's Documents (krw.m:1540); it now
+             * runs from a tap, with no file placed on the device. */
+            KRWCapabilityValidatedHWXCarriers |
             KRWCapabilityPersistentLifecycle,
         .staticKernelBase = 0xfffffff00700c000ULL,
         // __LINKINFO begins at 0xfffffff00afc0000.
@@ -304,8 +312,9 @@ static const KRWTargetProfile kProfiles[] = {
          * refusal (ANE 53, underlying 1, stage 4), and the relay was untouched
          * -- observed == baseline at +0x48/+0x90, so the result store landed
          * on x27, a register this kext never reloads the sink from.
-         * NOT YET PROVEN ON HARDWARE: no run has returned a kernel value at
-         * 237/238, so the row stays without KRWCapabilityValidatedHWXCarriers. */
+         * PROVEN ON HARDWARE 2026-12-27 at 237/238: kread64 returned real
+         * kernel text and the full proof passed, which is what granted
+         * iphone12,3-24A446 KRWCapabilityValidatedHWXCarriers. */
                 /* THE NATIVE ZERO CARRIER DOES NOT STORE ON ANE 10.19.6, so a requested
          * zero is issued through the read carrier's own
          * `str xzr,[x26,#0xa0]` instead -- already listed in krw.m as one of
@@ -337,6 +346,12 @@ static const KRWTargetProfile kProfiles[] = {
          * T-0x58, T-0x10, T+0x08 and T+0x20, from the same six-qword set the
          * read path already snapshots and restores around the relay.
          * NOT YET PROVEN ON HARDWARE: ZERO_PROBE decides it. */
+        /* ANE 10.19.6 answers every max load accepted-unpinned, never with the
+         * pinned post-store refusal the carriers were built against: 285 of 285
+         * in the 2026-12-27 passing run.  The store lands regardless, which
+         * that run proves end to end.  This is a fact about the kext, so it
+         * holds for both A13 rows on this build. */
+        .cleanLoadIsPinnedOutcome = 1,
         .zeroViaReadSinkBias = 0xa0,
 .readSinkLowPlane = 237,
         .readSinkHighPlane = 238,
@@ -579,8 +594,9 @@ static const KRWTargetProfile kProfiles[] = {
          * refusal (ANE 53, underlying 1, stage 4), and the relay was untouched
          * -- observed == baseline at +0x48/+0x90, so the result store landed
          * on x27, a register this kext never reloads the sink from.
-         * NOT YET PROVEN ON HARDWARE: no run has returned a kernel value at
-         * 237/238, so the row stays without KRWCapabilityValidatedHWXCarriers. */
+         * PROVEN ON HARDWARE 2026-12-27 at 237/238: kread64 returned real
+         * kernel text and the full proof passed, which is what granted
+         * iphone12,3-24A446 KRWCapabilityValidatedHWXCarriers. */
                 /* THE NATIVE ZERO CARRIER DOES NOT STORE ON ANE 10.19.6, so a requested
          * zero is issued through the read carrier's own
          * `str xzr,[x26,#0xa0]` instead -- already listed in krw.m as one of
@@ -612,6 +628,12 @@ static const KRWTargetProfile kProfiles[] = {
          * T-0x58, T-0x10, T+0x08 and T+0x20, from the same six-qword set the
          * read path already snapshots and restores around the relay.
          * NOT YET PROVEN ON HARDWARE: ZERO_PROBE decides it. */
+        /* ANE 10.19.6 answers every max load accepted-unpinned, never with the
+         * pinned post-store refusal the carriers were built against: 285 of 285
+         * in the 2026-12-27 passing run.  The store lands regardless, which
+         * that run proves end to end.  This is a fact about the kext, so it
+         * holds for both A13 rows on this build. */
+        .cleanLoadIsPinnedOutcome = 1,
         .zeroViaReadSinkBias = 0xa0,
 .readSinkLowPlane = 237,
         .readSinkHighPlane = 238,

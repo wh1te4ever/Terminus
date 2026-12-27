@@ -206,7 +206,20 @@ static NSString *SystemValue(const char *name)
                    [build isEqualToString:@"24A94425"]) {
             suite = @"libkrw conformance";
         }
-        if (stableSocket || !proofDuringInit) {
+        // A ROW WITH VALIDATED CARRIERS DOES NOT RE-EARN ITS PROOF EVERY LAUNCH.
+        // The conformance suite is the run: on iPhone12,3 / 24A446 it was
+        // 849 s of the 974 s wall clock, against 1.1 s of actual ANE carrier
+        // time per read. What it demonstrates -- a kernel read, an exact
+        // write, the lowering, a byte-for-byte restore -- is exactly what the
+        // profile's KRWCapabilityValidatedHWXCarriers bit records, measured on
+        // hardware and checked into the table. Running it again on every tap
+        // proves nothing new and costs fourteen minutes, so a validated row
+        // goes straight to work and only shows that the primitive is live.
+        // Pass --krw-proof to demand the whole suite anyway; a row WITHOUT the
+        // bit still runs it, because such a row has nothing else to stand on.
+        BOOL rowValidated =
+            (sessionInfo.capabilities & KRWCapabilityValidatedHWXCarriers) != 0;
+        if (stableSocket || (!proofDuringInit && !rowValidated)) {
             [self setRunTitle:@"TESTING"];
             [self appendStage:[NSString stringWithFormat:@"2/2  %@", suite]];
             [self append:stableSocket ?
@@ -239,6 +252,100 @@ static NSString *SystemValue(const char *name)
                 [self finish:status];
                 return;
             }
+        }
+        if (!stableSocket && !proofDuringInit && rowValidated) {
+            // Not the suite -- one read, so the launch still ends on an
+            // observed kernel value rather than on an assertion about one.
+            [self setRunTitle:@"CHECKING"];
+            [self appendStage:@"2/2  liveness"];
+            [self append:@"Reading one kernel qword to confirm the primitive "
+                          "is live."];
+            // READ THE KERNEL MACH-O HEADER, NOT info.readableBase.
+            // readableBase/readableSize describe which addresses the primitive
+            // ACCEPTS -- the whole canonical kernel half, 0xffff800000000000 up
+            // -- and that lower bound is not mapped. Reading it forged
+            // envelope = 0xffff800000000000 - 0x40 into the context's +0x2718,
+            // aned dereferenced it at +0x40, and the kernel took a level-0
+            // translation fault at 0xfffffff00894fc74. kernelBase is the
+            // com.apple.kernel fileset entry's mach_header_64, always mapped and
+            // read-only, and its first word is a value we can check rather than
+            // merely print.
+            uint64_t live = 0;
+            int liveStatus = krw_kreadbuf(info.kernelBase, &live, sizeof(live));
+            if (liveStatus != KRWStatusOK) {
+                [self appendStage:@"FAIL"];
+                [self append:krw_last_error() ?: @"Liveness read failed."];
+                [self finish:liveStatus];
+                return;
+            }
+            if ((uint32_t)live != 0xfeedfacfu) {
+                [self appendStage:@"FAIL"];
+                [self append:[NSString stringWithFormat:
+                    @"Liveness read returned %#llx at %#llx; expected a "
+                     "mach_header_64 beginning 0xfeedfacf. The read completed "
+                     "but did not return kernel memory.", live, info.kernelBase]];
+                [self finish:KRWStatusPrimitiveFailed];
+                return;
+            }
+            [self append:[NSString stringWithFormat:
+                @"Kernel read OK: [%#llx] = %#llx (MH_MAGIC_64)",
+                info.kernelBase, live]];
+
+            // AND A WRITE, because a launch that only reads says nothing about
+            // the write primitive. The target is info.reversibleScratchBase --
+            // the span the engine reserves for exactly this and documents as
+            // borrowable provided the caller restores it. It sits at
+            // scratchAddress + 0x2810, clear of the forged read context's
+            // +0x2710/+0x2718/+0x2748/+0x2750 fields and of the exact-bind
+            // sentinel vector above it.
+            //
+            // The order matters on this row. The write carrier is a monotonic
+            // max store, so an exact store of a chosen value needs the target
+            // at or below it; clearing first guarantees that. The clear is the
+            // read-sink lowering, which is available here because the target is
+            // inside the scratch window. krw_kwritebuf verifies every qword it
+            // stores by reading it back, so a value it could not reach comes
+            // back as an error rather than a false PASS -- each call therefore
+            // costs one kernel read on top of the carrier.
+            const uint64_t slot = info.reversibleScratchBase;
+            if (slot == 0) {
+                [self appendStage:@"FAIL"];
+                [self append:@"No reversible scratch span to write to."];
+                [self finish:KRWStatusNotReady];
+                return;
+            }
+            [self append:[NSString stringWithFormat:
+                @"Writing to the reversible scratch span at %#llx.", slot]];
+            // NO SEPARATE READ-BACK, AND NO PRE-READ.  Each kernel read costs
+            // about 21 s here, and both were duplicates. krw_kwritebuf already
+            // reads every qword it stores back and compares it -- that is what
+            // CLEAN_WRITE PASS means and what makes a value it could not reach
+            // come back as an error instead of a false PASS -- so an extra read
+            // confirms nothing the write did not already confirm. And the span
+            // is the engine's reserved, borrowable scratch, restored to zero,
+            // so reading what was there first only paid to learn it.
+            const uint64_t marker = 0x5445524d494e5553ULL;  // "TERMINUS"
+            int wStatus = krw_kwritebuf(slot, &marker, sizeof(marker));
+            if (wStatus != KRWStatusOK) {
+                [self appendStage:@"FAIL"];
+                [self append:krw_last_error() ?: @"Write check failed."];
+                [self finish:wStatus];
+                return;
+            }
+            [self append:[NSString stringWithFormat:
+                @"Kernel write OK: [%#llx] = %#llx, verified by read-back.",
+                slot, marker]];
+
+            // Put it back, so the span is as the engine handed it over.
+            const uint64_t restoreClear = 0;
+            int rStatus = krw_kwritebuf(slot, &restoreClear,
+                                        sizeof(restoreClear));
+            [self append:rStatus == KRWStatusOK ?
+                @"Scratch restored to 0." :
+                [NSString stringWithFormat:
+                    @"WARNING: scratch left holding %#llx -- %@",
+                    marker, krw_last_error() ?: @"restore failed"]];
+            suite = @"read/write liveness check";
         }
         [self appendStage:@"PASS"];
         [self append:[NSString stringWithFormat:@"%@ passed.", suite]];

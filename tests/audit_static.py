@@ -198,7 +198,68 @@ def main() -> None:
         caps = row.split(".staticKernelBase")[0]
         if "KRWCapabilityValidatedHWXCarriers" not in caps:
             ungated.add(ident)
-    assert ungated == {"iphone12,3-24A446", "iphone19,4-24C65"}, ungated
+    # iphone12,3-24A446 EARNED its carriers on hardware on 2026-12-27:
+    # `KRW PROOF PASS total_ms=849133`. Until the bit was granted the row
+    # refused to issue any carrier without krw-bringup.plist in the app's
+    # Documents (krw.m:1540), which is why it now runs from a tap.
+    assert ungated == {"iphone19,4-24C65"}, ungated
+    profile_header = read(KRW / "target_profile.h")
+    assert "uint32_t cleanLoadIsPinnedOutcome;" in profile_header
+    assert profile_header.count("cleanLoadIsPinnedOutcome") == 1, (
+        "declare the field exactly once")
+    assert "pinned post-store refusal" in profile_header, (
+        "the field must say what disposition it overrides")
+    # A validated row whose kext ACCEPTS the carrier must not refuse its own
+    # writes: without the recorded disposition every max load on ANE 10.19.6
+    # falls through to code 22, "did not reach the pinned post-store failure".
+    for ident in ("iphone12,3-24A446", "iphone12,8-24A446"):
+        row = profiles.split('.identifier = "%s"' % ident, 1)[1].split(
+            ".identifier =", 1)[0]
+        assert ".cleanLoadIsPinnedOutcome = 1," in row, ident
+        assert "285 of 285" in row, (
+            "%s must keep the measurement behind the claim" % ident)
+    engine_src = read(KRW / "krw.m")
+    assert ("if (cleanLoad && _profile->cleanLoadIsPinnedOutcome != 0) {"
+            in engine_src)
+    assert "CLEAN LOAD IS THIS ROW'S PINNED OUTCOME" in engine_src
+    # The bit is the confirmation, so nothing downstream may see the row as
+    # unconfirmed -- krw.m:2697's failure branch cites a real NULL-deref panic.
+    assert "} else if (writeCapable && !_writeStoreConfirmed) {" in engine_src
+    assert "WRITE VERIFY verdict=PROFILE-VALIDATED" in engine_src
+    # The conformance suite is not re-earned on every launch.
+    app = read(ROOT / "src" / "main.m")
+    assert ("if (stableSocket || (!proofDuringInit && !rowValidated)) {" in app)
+    assert "A ROW WITH VALIDATED CARRIERS DOES NOT RE-EARN ITS PROOF" in app
+    # readableBase is the ACCEPTED-address range's lower bound, not a readable
+    # address: reading it panicked aned twice on 2026-12-27 with a level-0
+    # translation fault at 0xfffffff00894fc74 (ldr w9,[x8,#0x40] where
+    # x8 = *(context+0x2718) = 0xffff800000000000 - 0x40).
+    assert "krw_kreadbuf(info.kernelBase" in app, (
+        "a validated launch must still end on an observed kernel value")
+    assert "krw_kreadbuf(info.readableBase" not in app, (
+        "readableBase is a range descriptor; reading it panics the kernel")
+    assert "0xfeedfacfu" in app, (
+        "the liveness read must check the header, not just print a qword")
+    assert "READ THE KERNEL MACH-O HEADER, NOT info.readableBase" in app
+    # A launch that only reads says nothing about the write primitive, and the
+    # 2026-12-27 fast-path run did exactly that: 0 kwritebuf, 0 CLEAN_WRITE.
+    assert "krw_kwritebuf(slot, &marker, sizeof(marker))" in app, (
+        "a launch must exercise the write primitive, not only the read")
+    assert "AND A WRITE, because a launch that only reads" in app
+    assert "info.reversibleScratchBase" in app, (
+        "write into the span the engine reserves for it, nowhere else")
+    # kwritebuf already reads every qword it stores back and compares it, so a
+    # second read in the app confirmed nothing and cost another ~21 s.
+    assert "NO SEPARATE READ-BACK, AND NO PRE-READ" in app
+    assert "verified by read-back" in app
+    assert "krw_kreadbuf(slot," not in app, (
+        "kwritebuf's own per-qword verify is the confirmation")
+    assert '0x5445524d494e5553ULL' in app
+    # Clearing first is what makes a max store exact.
+    assert "clearing first guarantees that" in app
+    assert "Scratch restored to" in app, "the borrowed span must be given back"
+    assert "readableBase itself is NOT mapped" in read(KRW / "krw.h"), (
+        "the warning belongs where the next caller reads the field")
     engine_init = read(KRW / "krw.m")
     assert "KRWCapabilityValidatedHWXCarriers) == 0 &&" in engine_init
     assert "refusing to issue them" in engine_init
@@ -508,9 +569,10 @@ def main() -> None:
     # the collateral wherever the clear points -- a device run on 2026-12-27 put
     # it on the HOST_VM_INFO64 control record and the next prime returned
     # count=0. Exactly one call site, the requested zero.
-    assert engine_init.count("zero64ViaReadSinkAtAddress:") == 3, (
-        "expected the definition, the requested-zero call site and the probe -- "
-        "nothing else may call the lowering carrier")
+    assert engine_init.count("- (BOOL)zero64ViaReadSinkAtAddress:") == 1
+    assert engine_init.count("[self zero64ViaReadSinkAtAddress:") == 2, (
+        "expected the requested-zero call site and the probe -- nothing else "
+        "may call the lowering carrier")
     assert ("if (value == 0 && _profile->zeroViaReadSinkBias != 0) {\n"
             "            // The ONLY call site of the lowering carrier") in engine_init
     assert "zeroViaReadSinkBias" not in engine_init.split(
@@ -521,6 +583,33 @@ def main() -> None:
     assert "spanEnd > base + _profile->scratchSize" in engine_init
     assert "is not inside the scratch " in engine_init
     assert "__builtin_add_overflow(address, 0x28ULL, &spanEnd)" in engine_init
+    # A COMPOSED WRITE OF ZERO IS A NO-OP HERE, so restoring a relay slot that
+    # held zero cannot move it and neither can retrying. One device run spent 50
+    # RESTORE_RETRY rounds on +0xa0/+0xa8/+0xc0 and every one reported
+    # verified=0. What actually restores the relay is the control rearm, which
+    # is the read's own restore_mode=refresh-verified.
+    assert "const BOOL zeroRestoreIsNoop = _profile->zeroViaReadSinkBias != 0;" in engine_init
+    assert "A COMPOSED WRITE OF ZERO DOES NOT DURABLY RESTORE A ZERO" in engine_init
+    # The same flag must not be read as "the clear never lands" -- it does, and
+    # a max store cannot lower without it.
+    assert "which DOES land and is required" in engine_init
+    # A requested zero must never reach the native carrier on a row whose
+    # native zero is transient: it returned KRWStatusOK for a zero that does
+    # not stay. A refusal is the honest answer there.
+    api = read(KRW / "krw_api.m")
+    assert "if (gContext.zeroNeedsExactRoute) {" in api
+    assert "CANNOT DELIVER A LASTING ZERO" in api
+    assert "@property(nonatomic, readonly) BOOL zeroNeedsExactRoute;" in read(
+        KRW / "krw_internal.h")
+    assert "50 RESTORE_RETRY rounds" in engine_init, (
+        "the reason this work is dead must stay recorded with its evidence")
+    assert engine_init.count(
+        "if (zeroRestoreIsNoop &&\n                        Read64(relayBefore, offset) == 0) continue;") == 1
+    assert "if (zeroRestoreIsNoop && Read64(relayBefore, offset) == 0) {" in engine_init
+    assert "KREAD RESTORE_RETRY_SKIPPED attempt=%lu " in engine_init
+    assert "skipped_zero_restores=%lu" in engine_init, (
+        "a run must be able to show how much was skipped")
+
     # A LOWERING CLOBBERS EXACTLY ONE QWORD ABOVE ITS TARGET. Every store
     # through the forged sink P, from end-to-end disassembly of the carrier's
     # own function: P+0, P+0x48, P+0x90/P+0x94, P+0xa0 (the zero) and
@@ -529,12 +618,34 @@ def main() -> None:
     # the envelope is repaired by the next qword's store; the trailing guard
     # absorbs the one that escapes the top.
     assert "A LOWERING THROUGH THE READ SINK CLOBBERS ONE QWORD" in engine_init
-    assert "const BOOL lowersThroughReadSink = UsesComposedExactWrite(_profile) &&" in engine_init
+    assert "BOOL lowersThroughReadSink = UsesComposedExactWrite(_profile) &&" in engine_init
     assert "shadowLast = guardWord;" in engine_init
     # ...but never off the end of the page an 8-byte store cannot cross.
     assert "(guardWord & ~0x3fffULL) == (shadowLast & ~0x3fffULL)" in engine_init
     # ...and only when a lowering actually fired.
-    assert "if (guardWord != 0 && _sinkZeroIssued) {" in engine_init
+    # A non-contiguous change would otherwise leave index i+1 clobbered with
+    # nothing to repair it -- the trailing guard covers only wordCount-1.
+    assert "THE ASCENDING PASS ONLY REPAIRS A CLOBBER IF THE NEXT QWORD" in engine_init
+    assert "if (unchanged && !previousLowered) continue;" in engine_init
+    assert "BOOL previousLowered = NO;" in engine_init
+    # A max store has no collateral; only a lowering clobbers the next qword.
+    assert "ONLY after a store that actually clobbered it" in engine_init
+    # The guard is snapshotted with the span, so reserving it on an all-raise
+    # write buys a ~21 s kernel read for collateral that is never produced.
+    assert "ONLY WHERE A LOWERING WILL ACTUALLY HAPPEN" in engine_init
+    assert "BOOL anyQwordGoesToZero = NO;" in engine_init
+    assert "lowersThroughReadSink = anyQwordGoesToZero;" in engine_init
+    # ...and the repair must not redo what the pass already stored.
+    assert ("if (guardWord != 0 && _sinkZeroIssued && !guardAlreadyStored) {"
+            in engine_init)
+    assert "guardAlreadyStored = YES;" in engine_init
+    # The transient clear is the clear in front of max, not a no-op: skipping it
+    # left the read-context retarget unable to lower, so every verify read after
+    # an ascending snapshot was served the wrong qword.
+    assert "DO NOT SKIP THE TRANSIENT CLEAR" in engine_init
+    assert "clearCannotStore" not in engine_init, (
+        "the transient clear must not be skipped again")
+    assert "skipped_clears" not in engine_init
     assert "_sinkZeroIssued = YES;" in engine_init
     assert "_sinkZeroIssued = NO;" in engine_init
     assert "phase=guard pointer=%@ value=%@" in engine_init

@@ -808,10 +808,55 @@ that store fired on a read-only page. The stores are gated by the call at
 `0xfffffff008950aec` and that gate is closed on this path. No device probe was
 needed to settle it.
 
-**Still not proven on hardware:** the full restore comparison. Read is proven —
-`kreadbuf` on kernel text — every raise is proven, and now the lowering is
-proven too; what is left is the surgical envelope. These rows still do not carry
-`KRWCapabilityValidatedHWXCarriers`.
+### It passes
+
+```
+KRW PROOF PASS total_ms=849133
+CLEAN_WRITE PROGRESS phase=guard pointer=0xfffffff050ee3820 value=0x0
+CLEAN_WRITE PASS address=0xfffffff050ee3813 size=0xd envelope=...+0x18 qwords=3
+```
+
+iPhone12,3 on 27.0.1 / 24A446, end to end: read, write, lowering, surgical
+restore. The guard qword did exactly what it was added for.
+
+### Where the fourteen minutes went
+
+Of 849 s, **801 s is inside 25 `kread64` calls**, and of each read:
+
+| leg | share | avg |
+| --- | --- | --- |
+| relay restore | **70.6%** | 22.6 s |
+| setup | 13.5% | 4.3 s |
+| preflight | 12.1% | 3.9 s |
+| carrier | 3.4% | 1.1 s |
+
+The carrier itself is 3%. One read issues 22 `zero64` and 13 `write64_max`
+loads, and most of them restore the relay.
+
+**Half of that work could never have done anything.** The restore writes six
+relay qwords back and then retries the ones that still differ, twice. On 24A446
+three of the six — `+0xa0`, `+0xa8`, `+0xc0` — hold **zero** before a read, and
+a composed write of zero is `zero64` then `max`: with the clear a no-op on this
+build and `max(0)` unable to lower, the qword keeps whatever it had, whatever
+happens. The device had been saying so all along: **50 `RESTORE_RETRY` rounds in
+one run, every one `verified=0`, not one success.**
+
+What actually puts the relay back is the control rearm — the
+`restore_mode=refresh-verified` every read reports — which makes the owning
+subsystem recompute the whole snapshot. So those writes and their retries are
+now skipped, with `skipped_zero_restores` on the refresh line and
+`RESTORE_RETRY_SKIPPED` where a round used to be. **No stored byte changes**;
+what goes away is a carrier load and a 900 ms settle for each of them.
+
+Still on the table, in order of size: amortising one relay restore across a
+multi-qword `kreadbuf` instead of one per qword (the three 0x18 reads cost
+~100 s each), and the fixed settles — 900 ms before the restore, 900 ms after,
+900 ms after the rearm — which are 2.7 s of every read and are not measured
+against anything.
+
+**Still not proven on hardware:** nothing, for the primitive itself. What these
+rows still lack is `KRWCapabilityValidatedHWXCarriers`, pending a repeat of the
+pass on the faster path.
 
 A bring-up plan whose only key is `enabled` verifies the write store first on
 an unvalidated row, then runs whatever the row's plane pair
@@ -897,3 +942,314 @@ bulk slots were never exercised, run the standard proof that validated them.
 ## License
 
 Terminus is licensed under the GNU General Public License 3.0, with exceptions to [Dopamine](https://github.com/opa334/Dopamine) and any **open-source, MIT licensed** forks derived from Dopamine.
+
+## Removing the conformance tests
+
+A reader pointed at a post saying Terminus is "actually very fast" with the
+conformance tests removed. On iPhone12,3 / 27.0.1 that is true, and the reason
+is duller than it sounds: on this row most of the suite was not testing
+anything. Three separate things were going on.
+
+### The suite was the run
+
+`src/main.m` labels what it runs `kernel I/O conformance`, and a tap launched
+it unconditionally — `krw_run_probe()` ran whenever no `--krw-proof` flag was
+present, which from the Home screen is always. That is the 849 133 ms figure.
+It is not a cost on top of getting kernel r/w; it *is* the thing that was
+running, and the primitive it exercises was already up 125 s in.
+
+What the suite demonstrates — a kernel read, an exact write, the lowering, a
+byte-for-byte restore — is exactly what the profile's
+`KRWCapabilityValidatedHWXCarriers` bit records. The bit is checked into the
+table because the run happened, once, on hardware. Doing it again on every
+launch proves nothing that is not already written down. So a validated row now
+performs one kernel read and reports the value; `--krw-proof` still demands the
+whole suite, and a row *without* the bit still runs it, because such a row has
+nothing else to stand on.
+
+The same bit is what removed the plist. `krw.m` refuses to issue any carrier on
+a row that claims kernel I/O without validated carriers unless
+`krw-bringup.plist` is in the app's Documents — which is why bring-up needed a
+file placed by hand. Granting the bit to a row that has passed the proof is the
+whole fix: it launches from a tap, with nothing on the device.
+
+Granting it needed one real change. The carriers were built against kexts that
+answer a write with a pinned post-store *refusal*, and the validated path treats
+anything else as "did not reach the pinned post-store failure" (code 22). ANE
+10.19.6 accepts every max load instead — 285 of 285 in the passing run — and the
+store lands anyway. Validating the row without recording that would have made
+it refuse its own writes. `cleanLoadIsPinnedOutcome` records the measured
+disposition, so the table says what this kext actually answers rather than what
+the others do.
+
+### 109 of the 125 seconds of init built something unreachable
+
+`EXACT_SCRATCH` forges 82 qwords of a bounded direct exact-write graph. Those
+qwords have exactly one reader, and it cannot be reached: `write64Exact`
+returns inside its composed branch for every profile carrying
+`TransientZeroWrite`, which this row has.
+
+The comment above the branch explains why H12 was carved out to build it
+anyway — "so requested zeroes have an exact final store rather than the native
+zero graph's parser residue". That reason stopped being true when requested
+zeroes were routed through the read sink earlier in this work. The graph outlived
+its only purpose by one change, and kept costing 109.4 s a launch.
+
+Checked before removing: `reversibleScratchBase` uses the same `kExact*`
+constants only as a compile-time layout bound, and the read context forges its
+own `+0x2710/+0x2718` pair rather than reading them out of the graph.
+
+### Half of every write was waiting for a store that cannot exist
+
+`write64_max` averaged 1864 ms against `zero64`'s 426 ms, bimodally: 37 calls
+under 1.25 s, 248 between 1.75 s and 2.25 s, nothing in between. The gap is a
+queue, not a workload.
+
+Every `max-` load blocks in `WRITE_ADMISSION_DRAIN` until the previous model's
+unload completes, and that unload is scheduled `KRWUnloadDelayNS` = 1500 ms out.
+The drain's own comment says it waits deliberately, to keep "the mapped-store
+window the composition needs" open. On this build the composition's zero leg
+stores nothing, so the window it protects contains no store.
+
+Subtracting `max(0, 1500 − idle)` from each max load leaves a residue of mean
+530 ms, median 530 — the same as `zero64`'s own load. So the max carrier's real
+ANE cost is about half a second and the rest was queueing: 380 s across the run.
+158 of those loads followed a transient clear inside a nonzero composed write,
+which on this row is a no-op; dropping the clear drops its load and the wait the
+next load inherits from it, about 277 s, without changing a stored byte. Max
+never lowers, so a composed write only ever produced its exact value where the
+target was already at or below it — with the clear or without it.
+
+### Two things this leaves standing
+
+**The clear is still needed for a *requested* zero, and the probe that finds
+that out is load-bearing.** `cleanWrite`'s rollback re-issues each original
+value, which for an already-raised qword is a lowering. Skipping the zero probe
+does not remove that failure, it moves it from `scratch+0x2820` onto the
+caller's own target, where a failed rollback returns code 75 with the caller's
+qwords left raised. The probe stays.
+
+**A requested zero is the only value the span can refuse.** *(This paragraph
+first said a nonzero lowering cannot land. That was wrong, and the correction
+matters, so it is recorded rather than quietly edited away.)* The max carrier
+alone only raises, but `write64Exact` does not use it alone: the composed route
+clears with the native zero carrier and then raises, and that clear lands and
+has no address bound — the transcript runs it at the `HOST_VM_INFO64` relay and
+control records, far outside scratch. The passing run brings the read envelope
+from `0xfffffff050ee37e0` **down** to `0xfffffff050ee37d0` through exactly this
+route, and the read that follows returns the new target's content.
+
+So any **nonzero** value is exact at any canonical 8-aligned kernel address,
+inside or outside the scratch window, verified qword by qword by `kwritebuf`.
+The one gap is a **durable zero outside the span the lowering carrier admits**,
+which comes back as a refusal (code 83), not a silent no-op — and is sidestepped
+by storing any nonzero value instead.
+
+Two sharp edges remain on the composed route. The target passes **transiently
+through zero** between the clear and the raise, which a concurrent kernel reader
+can observe; and `krw_kwrite64_exact` and `krw_kmax64` skip the read-back that
+`krw_kwritebuf` performs, so they report PASS without checking. `krw_kzero64`
+used to be worse — it called the native carrier directly, so on a row whose
+native zero is transient it returned `KRWStatusOK` for a zero that does not
+stay. It now takes the same route a requested zero takes everywhere else, so the
+caller either gets a durable zero or is told it cannot have one.
+
+**A sink lowering is not contained by `kKernelDataProofSpan`.** The read carrier
+writes its whole forged sink, `[T-0xa0, T+0x10)` around the target, so a clear at
+`0x2820` touches `0x2780` upward. The zero probe's guard raise lands at
+`0x2788`, below the 0x40-byte reserved window, and since max never lowers nothing
+puts it back. It stays inside the declared scratch window, so it is residue in
+borrowable scratch rather than a write outside it — but the reserved span is not
+the whole story on such a row.
+
+### What a tap costs now
+
+| | before | after |
+|---|---|---|
+| init | 125.5 s | ~16 s |
+| what runs after init | 849 s conformance suite | one kernel read |
+| file on the device | `krw-bringup.plist` required | none |
+
+### One more hole, found while removing the rest
+
+The adversarial pass over the write path caught a gap in the guard design
+above. Each store through the read sink clobbers `T+0x08`, and the repair is the
+*next* index's own store overwriting it — which holds only while the stored
+indices are contiguous. `cleanWrite` skips a qword whose desired value already
+matches, so a change at indices 0 and 2 with 1 identical leaves index 1
+clobbered inside the caller's envelope, with nothing to put it back: the
+trailing guard covers only `wordCount-1`.
+
+An unchanged qword that follows a stored one is now stored anyway, writing its
+own unchanged value back over the collateral. Where that cannot land — the
+repair is itself a lowering, and only zero lowers here — the per-store verify
+reports it rather than leaving it silent. That read-back is the only detector
+this row has: `write64Exact` reports PASS as soon as the carrier is accepted,
+and a max store of `0 < v < *addr` changes nothing at all.
+
+### A correction to the restore-skip claim
+
+The relay-restore skip added earlier removes a retry round only when every
+differing slot has a zero baseline. Where the read's own value raised
+`relay+0x48` or `relay+0x90` above their baselines, max cannot lower them back,
+`relayRestored` still differs, and both 900 ms settles run as before. In the
+passing run that was rare only by accident — 23 of the 25 reads returned
+`value=0x0`. A read of real kernel text (`0xd503201f14000a2d` against baselines
+`0x21cb0` and `0x10c9a`) takes the full two retry rounds and leaves the
+`HOST_VM_INFO64` relay perturbed afterwards. The skip is still correct; it just
+saves less than "50 rounds, all unverified" suggests on its own.
+
+Also corrected: `READ_SETUP RETARGET loads=` was the constant 2 per composed
+write. With the dead clear skipped a composed write is one load, so the line
+overstated the retarget by half on this row. It now counts what was issued.
+
+### The liveness read panicked twice, and it was the address
+
+Replacing the suite with a single kernel read panicked `aned` on both launches,
+identically:
+
+```
+panic(cpu 4): Kernel data abort. at pc 0xfffffff04b9cfc74
+  x8: 0xffff7fffffffffc0   far: 0xffff800000000000   esr: 0x96000004
+  Panicked task ... pid 301: aned
+```
+
+De-slid, both panics sit at static `0xfffffff00894fc74`, two instructions into
+the read carrier's context walk:
+
+```
+0xfffffff00894fc70  ldr x8, [x19, #0x2718]   ; the forged post-object link
+0xfffffff00894fc74  ldr w9, [x8, #0x40]      ; level-0 translation fault
+0xfffffff00894fc78  str w9, [x26, #0x48]
+```
+
+`x19` de-slides to `0xfffffff00ad69000`, which is this row's `scratchBase`
+exactly — so the context was forged where it should be, and `+0x2718` held
+`0xffff7fffffffffc0`. The engine computes `envelope = address - 0x40`, so the
+address it was asked to read was `0xffff800000000000`.
+
+That is `info.readableBase`. It is not a readable address: `readableBase` and
+`readableSize` describe the range the primitive *accepts* — the whole canonical
+kernel half, `0xffff800000000000` through `0xffffffffffffffff` — and the lower
+bound of that range is not mapped. The liveness check read the descriptor
+instead of a target, the engine faithfully forged a pointer 0x40 below it, and
+`aned` dereferenced it in kernel context.
+
+The read now targets `info.kernelBase`, the `com.apple.kernel` fileset entry's
+`mach_header_64`, and checks the result begins `0xfeedfacf` rather than printing
+whatever comes back. A liveness check that cannot fail is not one.
+
+Two things this clears up. The engine was never at fault: init, context forging
+and carrier load all worked, which is also the first end-to-end evidence that
+the skipped scratch graph, the skipped transient clear and the profile-validated
+store confirmation are sound on hardware. And `IsCanonicalKernelAddress` is
+right to accept `0xffff800000000000` — it checks address *form*, and narrowing
+it to the BootKC image would break reading heap and zalloc addresses, which is
+the point of an arbitrary read.
+
+**The hazard is inherent, and it matters for anything exposed.** The kext
+dereferences the forged pointer in kernel context with no fault handling, so
+*any* read of an unmapped canonical address panics the device. A harness that
+takes an address from outside must bound it itself; the primitive will not.
+
+### The clear was not dead work, and removing it broke the verify read
+
+The write demonstration failed on the first run that exercised it:
+
+```
+264  CLEAN_WRITE PROGRESS phase=store  pointer=…963810 value=0x5445524d494e5553
+266  write64_max issued  transport=accepted-unpinned elapsed_ms=894
+267  bootstrap_write64 max-only  skipped_clears=27
+284  KREAD RAW observed=0x0000000000000000
+367  FAIL clean write failed (exact qword verification mismatch); rollback=PASS
+```
+
+The marker almost certainly landed. What failed was the read that checked it.
+
+`prepareReadContextForTarget` writes `envelope = address - 0x40` into the forged
+context through `bootstrapWrite64AtAddress`, and then assigns
+`_readContextEnvelope` unconditionally. With the transient clear skipped that
+write is max-only, so it cannot lower the envelope — while the engine still
+believes it retargeted. `cleanWrite` snapshots ascending and then stores from
+index 0, which is a descent by construction:
+
+```
+218  snapshot index 1 : envelope …37d0 -> …37d8   a raise, lands
+271  verify   index 0 : envelope …37d8 -> …37d0   a lowering, does not land
+277  READ_SETUP RETARGET loads=2                  the engine thinks it worked
+284  kread64 target=…3810 -> observed=0           it read …3818
+```
+
+So the premise was wrong. The native zero carrier on ANE 10.19.6 does **not**
+store nothing — it stores, and is then republished with parser residue. That is
+exactly what `KRWCapabilityTransientZeroWrite` names, and it is why the two uses
+pull apart: useless as a *final* zero, which is why a requested zero goes through
+the read sink; indispensable as the *clear* in front of a monotonic max store,
+which cannot lower on its own.
+
+The evidence was already in the repo. The passing run issued the same retarget
+as `bootstrap_write64 composed` — `zero64` then `write64_max` — and the read that
+followed returned the right qword. A lowering retarget landed there. The
+conclusion that the carrier "stores nothing" came from a requested zero not
+persisting plus a static read of the kext, and neither distinguishes a dead store
+from a transient one.
+
+The clear is restored. The ~277 s it appeared to cost is the price of a write
+that can lower at all.
+
+### And the repair rule was keyed on the wrong thing
+
+The same review found the non-contiguous fix above firing too widely. It stored
+an unchanged qword whenever the *previous index was stored* — but a max store
+has no collateral at all; only the sink lowering writes its whole forged sink.
+On an all-raise write the rule therefore forced a store of an unchanged qword,
+and that forced store is itself a lowering, so it issued a sink zero whose own
+collateral landed back on the qword just verified, and still returned PASS. It
+now fires only after a store that actually lowered.
+
+Both of these were mine, and both were caught by reading the engine against its
+own recorded transcript rather than by another device run.
+
+### It reads and writes, and where the five minutes went
+
+`text-4219` is the first run that exercises both ends:
+
+```
+Kernel read OK:  [0xfffffff032820000] = 0x100000cfeedfacf (MH_MAGIC_64)
+Kernel write OK: [0xfffffff03657f810] = 0x5445524d494e5553, read back exactly
+Scratch restored to 0.
+== PASS ==
+```
+
+306 s in total, and the shape of it is the point:
+
+| | ms | share |
+|---|---|---|
+| 11 × `kread64` | 268 498 | 88% |
+| — of which relay restore | 178 537 | 66% of a read |
+| — of which preflight | 38 829 | 14% |
+| — of which context setup | 37 188 | 14% |
+| — **of which the ANE carrier** | **12 310** | **5%** |
+| init | 6 620 | 2% |
+
+The primitive costs about a second. Everything else is the machinery that proves
+it worked, and the dominant term is that the run performed **eleven** kernel
+reads for what is logically two.
+
+Three of them were duplicates and are gone. `krw_kwritebuf` already reads every
+qword it stores back and compares it — that is what `CLEAN_WRITE PASS` means —
+so the launch's own read-back confirmed nothing, and its pre-read only paid to
+learn what a reserved, zero-at-rest span already held. The third is subtler: the
+trailing guard qword is snapshotted with the span, so reserving it cost one
+extra read on *every* write, including an all-raise one that issues no sink zero
+and therefore produces no collateral to absorb. The caller's own buffer says
+whether any qword is going to zero, and checking it is free. A fourth went with
+the guard repair, which re-issued a sink zero at an address the ascending pass
+had already stored.
+
+That is 306 s down to about 200 s. What remains is not waste of the same kind:
+every `max-` load still blocks in `WRITE_ADMISSION_DRAIN` for the 1500 ms unload
+delay, about 9 s per read, and that delay is what keeps the composed write's
+store window open — the thing whose removal broke the engine two runs ago.
+Shortening it is a hardware-timing experiment, not an analysis, and it should be
+run as one.

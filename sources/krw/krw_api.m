@@ -458,6 +458,20 @@ int krw_kzero64(uint64_t address) {
             uint64_t zero = 0;
             return krw_kwritebuf(address, &zero, sizeof(zero));
         }
+        // A ROW WHOSE NATIVE ZERO IS TRANSIENT CANNOT DELIVER A LASTING ZERO
+        // HERE.  zero64AtAddress is the native carrier, which on such a row
+        // stores and is then republished by the parser, so this entry used to
+        // return KRWStatusOK for a zero that does not stay.  Route it through
+        // the same place write64ExactAtAddress sends a requested zero, so the
+        // caller either gets a durable one or is told it cannot have one --
+        // kwritebuf also verifies the qword by reading it back.  An address
+        // outside the lowering carrier's admissible span comes back as a
+        // refusal (code 83), which is the honest answer: a lasting zero is not
+        // available there, while any NONZERO value is, exactly, anywhere.
+        if (gContext.zeroNeedsExactRoute) {
+            uint64_t zero = 0;
+            return krw_kwritebuf(address, &zero, sizeof(zero));
+        }
         NSError *error = nil;
         if (![gContext zero64AtAddress:address error:&error]) {
             return SetError(KRWStatusPrimitiveFailed,

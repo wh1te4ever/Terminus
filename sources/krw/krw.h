@@ -50,6 +50,12 @@ typedef struct {
     uint64_t readableBase;
     uint64_t readableSize;
     uint64_t capabilities;
+    /// NOTE: readableBase/readableSize above describe the range of addresses
+    /// the primitive ACCEPTS -- the canonical kernel half -- not a readable
+    /// address. readableBase itself is NOT mapped: reading it forges an
+    /// envelope below it into the forged context and panics the kernel in aned
+    /// with a level-0 translation fault. For a liveness read use kernelBase,
+    /// which is the kernel's mach_header_64 and begins 0xfeedfacf.
     /// Native aligned read width used to compose public buffer reads.
     size_t primitiveReadSize;
     /// Required mapped bytes following each aligned primitive read target.

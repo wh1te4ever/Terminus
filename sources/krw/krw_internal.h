@@ -36,6 +36,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) uint64_t capabilities;
 @property(nonatomic, readonly, copy) NSString *profileIdentifier;
 @property(nonatomic, readonly) size_t bulkReadWindowSize;
+/// YES where a requested zero must not go to the native zero carrier, because
+/// that carrier's store is transient on this row and the parser republishes
+/// over it. Such a row has a lasting zero only inside the lowering carrier's
+/// admissible span; any NONZERO value is exact at any canonical address.
+@property(nonatomic, readonly) BOOL zeroNeedsExactRoute;
 @property(nonatomic, readonly) uint64_t reversibleScratchBase;
 @property(nonatomic, readonly) size_t reversibleScratchSize;
 @property(nonatomic, readonly) BOOL prefersBulkProof;

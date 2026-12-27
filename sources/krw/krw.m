@@ -86,6 +86,16 @@ static const uint64_t kExactScratchEndOffset = 0x2fe8ULL;
 // unaligned proof reads three adjacent qwords, so reserve a complete 0x40-byte
 // guarded span instead of placing the cell at the end of mapped scratch.  Keep
 // the two earlier bootstrap-probe cells at 0x2800/0x2808 outside this window.
+//
+// THIS WINDOW DOES NOT COVER A SINK LOWERING'S FOOTPRINT.  Where a row clears
+// through the read carrier (zeroViaReadSinkBias), that carrier writes its whole
+// forged sink: P+0, +0x48, +0x90/0x94, +0xa0, +0xa8/0xac, which against a
+// target T = P + 0xa0 is [T-0xa0, T+0x10).  With T at 0x2820 that reaches down
+// to 0x2780 -- the zero probe's own guard raise lands at 0x2788 -- and because
+// the max carrier never lowers, nothing can put it back.  It stays inside the
+// declared scratch window (scratchBase + 0x3000), so it is residue in
+// borrowable scratch rather than a write outside it, but a caller that expects
+// only kKernelDataProofSpan to move is wrong on such a row.
 static const uint64_t kKernelDataProofOffset = 0x2810ULL;
 static const uint64_t kKernelDataProofSpan = 0x40ULL;
 static const uint64_t kKernelPageSize = 0x4000ULL;
@@ -1050,6 +1060,12 @@ static void KSLideLogToContext(void *opaque, const char *message) {
 - (size_t)bulkReadWindowSize {
     return _profile ?
         (size_t)_profile->bulkReadCount * sizeof(uint32_t) : 0;
+}
+
+- (BOOL)zeroNeedsExactRoute {
+    // YES where a requested zero must not go to the native carrier, because
+    // that carrier's store is transient on this row and gets republished.
+    return _profile != NULL && _profile->zeroViaReadSinkBias != 0;
 }
 
 - (uint64_t)reversibleScratchBase {
@@ -2295,21 +2311,44 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                                "built on it; the WRITE VERIFY line says which "
                                "leg failed" code:97 error:error];
         }
+    } else if (writeCapable && !_writeStoreConfirmed) {
+        // The row carries validated carriers, so its store was proven on
+        // hardware once and recorded in the table instead of re-measured every
+        // boot.  Say so, because several later branches read this flag and a
+        // validated row must not look unconfirmed to them.  `--krw-proof`
+        // still re-proves the whole primitive end to end.
+        _writeStoreConfirmed = YES;
+        [self emit:@"WRITE VERIFY verdict=PROFILE-VALIDATED store_landed=1 -- "
+                    "this row's carriers are validated in the profile table, "
+                    "so the per-boot store measurement is not repeated"];
     }
     if (!writeCapable) {
         _exactScratchReady = NO;
         _exactDescriptorVectorNeedsRepair = NO;
         [self emit:@"EXACT_SCRATCH SKIP route=profile-read-only"];
-    } else if (usesComposedExact && !isH12) {
+    } else if (usesComposedExact &&
+               (!isH12 || _profile->zeroViaReadSinkBias != 0)) {
         // H18 uses its device-validated zero carrier plus the proven max
-        // carrier. H12 also keeps that route for nonzero values, but prepares
-        // the bounded direct graph below so requested zeroes have an exact
-        // final store rather than the native zero graph's parser residue.
+        // carrier. H12 also keeps that route for nonzero values, and used to
+        // prepare the bounded direct graph below so requested zeroes had an
+        // exact final store rather than the native zero graph's parser residue.
+        //
+        // THAT REASON IS GONE on a row that lowers through the read sink: a
+        // requested zero takes zero64ViaReadSinkAtAddress: and never reaches
+        // the direct graph, because write64ExactAtAddress: returns inside its
+        // composed branch for every profile carrying TransientZeroWrite.  The
+        // 82 qwords the builder stores have exactly one reader -- that graph --
+        // so on such a row it spent 109.4 s of a 125.5 s init writing a
+        // structure nothing can reach.  (reversibleScratchBase: uses the same
+        // kExact* constants only as a layout bound, and the read context
+        // forges its own +0x2710/+0x2718 pair, so neither depends on it.)
         _exactScratchReady = YES;
         _exactDescriptorVectorNeedsRepair = NO;
         [self emit:[NSString stringWithFormat:
-            @"EXACT_SCRATCH SKIP route=%@ transient_target_zero=1",
-            ComposedExactWriteRoute(_profile)]];
+            @"EXACT_SCRATCH SKIP route=%@ transient_target_zero=1 "
+            @"direct_graph_reachable=%d",
+            ComposedExactWriteRoute(_profile),
+            _profile->zeroViaReadSinkBias == 0]];
     } else if (resumeExactScratch) {
         // Diagnostic-only continuation for the same validated boot.  A prior
         // exact-only attempt populated the pinned scratch graph but exhausted
@@ -2659,6 +2698,27 @@ static void KSLideLogToContext(void *opaque, const char *message) {
             result.loaded && result.loadError == nil;
         BOOL unvalidated =
             (_profile->capabilities & KRWCapabilityValidatedHWXCarriers) == 0;
+        // A row that has MEASURED this answer is not missing the pinned one.
+        // ANE 10.19.6 accepts every max load it is given -- 285 of 285 in the
+        // run that passed the full proof -- so on such a row the clean load is
+        // the expected disposition and the store landed.  Without this, giving
+        // the row KRWCapabilityValidatedHWXCarriers would make every write it
+        // issues fail with code 22 below, because the validated path demands a
+        // post-store refusal this kext never gives.
+        if (cleanLoad && _profile->cleanLoadIsPinnedOutcome != 0) {
+            static NSUInteger pinnedCleanEmitted;
+            if (pinnedCleanEmitted < 2) {
+                ++pinnedCleanEmitted;
+                [self emit:[NSString stringWithFormat:
+                    @"%@ CLEAN LOAD IS THIS ROW'S PINNED OUTCOME (loaded=1 "
+                    @"handle=%llu) -- ANE 10.19.6 accepts the carrier instead "
+                    @"of refusing it after the store, which the passing proof "
+                    @"measured; further occurrences are not reported",
+                    op, result.programHandle]];
+            }
+            _lastMaxOutcomeUnpinned = YES;
+            return YES;
+        }
         if (cleanLoad && unvalidated) {
             // This kext takes the body instead of refusing it after the store,
             // so on a full run this line would repeat for every one of some
@@ -3209,8 +3269,29 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     if (zeroLoadResult) *zeroLoadResult = nil;
     if (maxLoadResult) *maxLoadResult = nil;
     if (![self validateAlignedWriteAddress:address error:error]) return NO;
+    // DO NOT SKIP THE TRANSIENT CLEAR.  It was skipped here on the grounds that
+    // the native zero carrier "stores nothing" on ANE 10.19.6, and that is the
+    // wrong reading of the evidence.  It stores, and is then republished with
+    // parser residue -- which is what KRWCapabilityTransientZeroWrite names.
+    // That makes it useless as a FINAL zero (hence zeroViaReadSinkBias) and
+    // indispensable as the clear in front of a max store, because the max store
+    // is monotonic and cannot lower on its own.
+    //
+    // Skipping it broke the read-context retarget and so every verify read.
+    // prepareReadContextForTarget writes envelope = address - 0x40 through this
+    // function and then assigns _readContextEnvelope unconditionally, so a
+    // max-only retarget that cannot lower leaves the engine believing it
+    // retargeted. cleanWrite snapshots ascending and then stores from index 0,
+    // which is a descent by construction: on 2026-12-27 the snapshot raised the
+    // envelope 0x...37d0 -> 0x...37d8 and the verify could not bring it back,
+    // so the read of 0x...3810 was served 0x...3818 and the marker that HAD
+    // landed read back as zero (clean write failed, exact qword verification
+    // mismatch). The passing run issued the same retarget as zero64 +
+    // write64_max and read the right qword.
     if (![self zero64AtAddress:address loadResult:zeroLoadResult
-                         error:error]) return NO;
+                         error:error]) {
+        return NO;
+    }
     if (value == 0) return YES;
     if (![self write64MaxAtAddress:address value:value
                         loadResult:maxLoadResult error:error]) return NO;
@@ -3986,6 +4067,7 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     if (_readContextReady) {
         uint64_t retargetStart = mach_absolute_time();
         NSUInteger retargetLoads = 0;
+        const NSUInteger composedLoads = 2;
         if (resetTraceCounter) {
             if (![self zero64AtAddress:counter error:error]) return NO;
             retargetLoads = 1;
@@ -3998,12 +4080,12 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                         postObjectLink + sizeof(uint64_t)
                                                value:envelope
                                                error:error]) return NO;
-                retargetLoads += 2;
+                retargetLoads += composedLoads;
             }
             if (![self bootstrapWrite64AtAddress:f + kReadEnvelopeOffset
                                            value:envelope
                                            error:error]) return NO;
-            retargetLoads += 2;
+            retargetLoads += composedLoads;
             _readContextEnvelope = envelope;
         }
         [self emit:[NSString stringWithFormat:
@@ -4380,6 +4462,24 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         (self.capabilities & KRWCapabilityArbitraryMappedWrite) == 0;
     const BOOL needsAsyncReadSettle =
         readSinkLowPlane == 237 || UsesComposedExactWrite(_profile);
+    // A COMPOSED WRITE OF ZERO DOES NOT DURABLY RESTORE A ZERO HERE.  The
+    // bootstrap write of 0 is zero64 alone, and this row's native zero carrier
+    // is transient: it stores, then the parser republishes over it (which is
+    // what KRWCapabilityTransientZeroWrite names, and why a requested zero goes
+    // through the read sink instead).  So writing 0 back onto a slot that was
+    // already 0 buys nothing durable.  NOTE: this says nothing about the clear
+    // in front of a max store, which DOES land and is required -- see
+    // bootstrapWrite64AtAddress.  On 24A446 three of the six relay slots -- +0xa0, +0xa8
+    // and +0xc0 -- hold zero before a read, so restoring them is provably
+    // pointless, and so is every retry of them.  The device agreed before this
+    // was known: 50 RESTORE_RETRY rounds across one run, every one
+    // `verified=0`, never a single success.  What actually puts the relay back
+    // is the control rearm below, which makes the owning subsystem recompute
+    // the snapshot -- that is the `restore_mode=refresh-verified` the read
+    // reports.  Skipping the dead writes changes no stored byte; it only stops
+    // spending a carrier load and a 900 ms settle on each of them.
+    const BOOL zeroRestoreIsNoop = _profile->zeroViaReadSinkBias != 0;
+    NSUInteger skippedZeroRestores = 0;
     if (_readPrimeOnly) {
         // Once the one-second window expires, a normal query recomputes and
         // republishes the cache without any kernel-memory control writes.
@@ -4412,6 +4512,10 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         for (NSUInteger i = 0;
              i < sizeof(restoreOffsets) / sizeof(restoreOffsets[0]); ++i) {
             NSUInteger offset = restoreOffsets[i];
+            if (zeroRestoreIsNoop && Read64(relayBefore, offset) == 0) {
+                ++skippedZeroRestores;
+                continue;
+            }
             NSError *oneError = nil;
             // Profiles without a safe direct-exact graph restore the owned
             // relay through the bounded bootstrap carrier. H18 alone needs
@@ -4463,6 +4567,8 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                     NSUInteger offset = restoreOffsets[i];
                     if (Read64(relayRestored, offset) ==
                         Read64(relayBefore, offset)) continue;
+                    if (zeroRestoreIsNoop &&
+                        Read64(relayBefore, offset) == 0) continue;
                     ++retryCount;
                     NSError *oneError = nil;
                     BOOL oneRestored = [self bootstrapWrite64AtAddress:
@@ -4479,6 +4585,15 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                         Hex64(Read64(relayBefore, offset))]];
                 }
                 if (!restoreIssued) break;
+                if (retryCount == 0) {
+                    // Nothing left that a retry could move.  Do not spend the
+                    // settle and the snapshot proving it again.
+                    [self emit:[NSString stringWithFormat:
+                        @"KREAD RESTORE_RETRY_SKIPPED attempt=%lu "
+                        @"reason=composed-zero-is-a-noop",
+                        (unsigned long)attempt]];
+                    break;
+                }
                 usleep(900 * 1000);
                 relayRestored = HostVMInfo64Copy(1, &hostReturn, &hostCount);
                 restoreVerified = relayRestored &&
@@ -4544,9 +4659,10 @@ static void KSLideLogToContext(void *opaque, const char *message) {
             if (!finalLast && !resetLastError)
                 resetLastError = finalLastError;
             [self emit:[NSString stringWithFormat:
-                @"KREAD RESTORE_REFRESH profile=%s frozen=%d verified=%d controls_rearmed=%d",
+                @"KREAD RESTORE_REFRESH profile=%s frozen=%d verified=%d "
+                @"controls_rearmed=%d skipped_zero_restores=%lu",
                 _profile->identifier, refreshFreezeCurrent, restoreVerified,
-                controlsRearmed]];
+                controlsRearmed, (unsigned long)skippedZeroRestores]];
         }
     }
     uint64_t restoreMs = ElapsedMilliseconds(restoreStart);
@@ -6859,8 +6975,35 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     // it back after the ascending pass.  Writing ascending already repairs
     // every clobber inside the envelope -- zeroing qword i dirties i+1, which
     // is written next -- and the guard absorbs the one that escapes the top.
-    const BOOL lowersThroughReadSink = UsesComposedExactWrite(_profile) &&
+    //
+    // ONLY WHERE A LOWERING WILL ACTUALLY HAPPEN.  The guard is snapshotted with
+    // the span, so reserving it unconditionally costs one extra kernel read --
+    // about 21 s here -- on every write, including an all-raise one that issues
+    // no sink zero at all and therefore has no collateral to absorb.  The caller
+    // already told us: only a requested zero takes the lowering carrier, so the
+    // guard is needed only if some byte of the span is being set to zero across
+    // a whole qword.  Checking the input is free; the read is not.
+    BOOL lowersThroughReadSink = UsesComposedExactWrite(_profile) &&
         _profile->zeroViaReadSinkBias != 0;
+    if (lowersThroughReadSink) {
+        BOOL anyQwordGoesToZero = NO;
+        for (uint64_t probe = shadowStart; probe <= shadowLast &&
+             !anyQwordGoesToZero; probe += sizeof(uint64_t)) {
+            if (probe < address || probe + 8 > address + size) {
+                // A partially-written qword keeps bytes the caller did not
+                // supply, so it can only reach zero if those bytes are already
+                // zero -- which the snapshot has not been taken yet to tell.
+                // Reserve the guard in that case; it is the conservative side.
+                anyQwordGoesToZero = YES;
+                break;
+            }
+            uint64_t candidate = 0;
+            memcpy(&candidate, (const uint8_t *)input + (probe - address),
+                   sizeof(candidate));
+            if (candidate == 0) anyQwordGoesToZero = YES;
+        }
+        lowersThroughReadSink = anyQwordGoesToZero;
+    }
     _sinkZeroIssued = NO;
     uint64_t guardWord = 0;
     if (lowersThroughReadSink &&
@@ -6914,8 +7057,37 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     NSError *operationError = nil;
     BOOL operationOK = YES;
     NSUInteger changedIndex = 0;
+    // THE ASCENDING PASS ONLY REPAIRS A CLOBBER IF THE NEXT QWORD IS ALSO
+    // STORED.  Each store through the read sink clears T+0x08 as collateral,
+    // and the fix for that is the next index's own store overwriting it -- but
+    // an unchanged qword is skipped, so a non-contiguous change (indices 0 and
+    // 2 changed, 1 identical) leaves index 1 clobbered inside the caller's
+    // envelope with nothing to put it back: the trailing guard covers only
+    // wordCount-1.  So on such a row an unchanged qword that FOLLOWS a stored
+    // one is stored anyway, writing its unchanged value back over the
+    // collateral.  Where that value cannot be restored -- the repair is itself
+    // a lowering, and only zero lowers here -- the per-store verify turns it
+    // into a reported failure instead of silent corruption.
+    // ...but ONLY after a store that actually clobbered it.  A max store has no
+    // collateral at all; only the sink lowering writes its whole forged sink.
+    // Keying this on "the previous index was stored" fired after every raise
+    // too, and the forced store of an unchanged qword is itself a lowering --
+    // so an all-raise write would have issued a sink zero whose own collateral
+    // lands back on the qword just verified, and reported PASS.  Key it on the
+    // previous store having been a lowering instead.
+    BOOL previousLowered = NO;
+    BOOL guardAlreadyStored = NO;
     for (NSUInteger index = 0; index < wordCount; ++index) {
-        if (desiredWords[index] == originalWords[index]) continue;
+        const BOOL unchanged = desiredWords[index] == originalWords[index];
+        if (unchanged && !previousLowered) continue;
+        previousLowered = lowersThroughReadSink && desiredWords[index] == 0;
+        if (guardWord != 0 &&
+            shadowStart + index * sizeof(uint64_t) == guardWord) {
+            // The forced-repair rule already wrote the guard in this pass, so
+            // the repair below would issue a second sink zero at the same
+            // address and verify it a second time -- about 25 s for nothing.
+            guardAlreadyStored = YES;
+        }
         uint64_t wordAddress = shadowStart + index * sizeof(uint64_t);
         ++changedIndex;
         [self emit:[NSString stringWithFormat:
@@ -6991,7 +7163,7 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     }
     // Only a lowering clobbers it.  A pass made entirely of raises leaves the
     // guard alone, so an ordinary write stays blast-free.
-    if (guardWord != 0 && _sinkZeroIssued) {
+    if (guardWord != 0 && _sinkZeroIssued && !guardAlreadyStored) {
         const uint64_t guardValue = originalWords[wordCount - 1];
         uint64_t guardObserved = 0;
         NSError *guardError = nil;

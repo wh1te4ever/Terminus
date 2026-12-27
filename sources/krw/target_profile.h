@@ -45,6 +45,17 @@ typedef struct {
      * requested zero is issued by biasing that proven sink down instead of by
      * the native zero graph.  Zero means the native carrier is used. */
     uint32_t zeroViaReadSinkBias;
+
+    /* Nonzero where this row's kext ACCEPTS the write carrier after the store
+     * instead of refusing it, and the store still lands.  The carriers were
+     * built against kexts that answer with a pinned post-store refusal, so a
+     * clean load is otherwise treated as "did not reach the pinned post-store
+     * failure" (code 22) on any row whose carriers are validated.  That
+     * disposition is not wrong everywhere: on ANE 10.19.6 every max load comes
+     * back accepted-unpinned and the full proof passes anyway.  Setting this
+     * records that measured answer so a validated row does not refuse its own
+     * writes.  Zero keeps the pinned-refusal expectation. */
+    uint32_t cleanLoadIsPinnedOutcome;
     uint32_t hwxCPUSubtype;
 
     const char *readTemplate;
