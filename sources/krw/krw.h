@@ -77,6 +77,17 @@ typedef struct {
 /// and stops ANE.
 /// Public buffer reads and writes then use the socket in chunks of at most
 /// eight bytes, with write readback and rollback on failure.
+/// Socket-carrier mode, chosen before krw_init(), or via KRW_SOCKET_CARRIER.
+///   0  off. The ANE path, unchanged. The default.
+///   1  install the carrier. krw_init opens it and then stops the ANE, after
+///      which every buffer read and write is a syscall. Costs roughly twenty
+///      sequential ANE reads to open, so it pays for a long-lived server and
+///      costs a short run that issues only a few buffer operations.
+///   2  dry run. Walks every offset the carrier needs and stops immediately
+///      before the one irreversible store, then leaves the ANE path in place
+///      and lets the run finish normally. Costs the same reads as 1 and writes
+///      nothing. Use it first on any build whose offsets are not yet proven.
+FOUNDATION_EXPORT void krw_set_socket_carrier(int mode);
 FOUNDATION_EXPORT int krw_init(krw_log_block_t _Nullable logger);
 FOUNDATION_EXPORT int krw_deinit(void);
 FOUNDATION_EXPORT int krw_kreadbuf(uint64_t kaddr,

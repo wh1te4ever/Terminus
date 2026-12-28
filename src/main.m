@@ -20,6 +20,7 @@ static NSString *SystemValue(const char *name)
 @interface TerminusViewController : UIViewController
 @property(nonatomic) UITextView *output;
 @property(nonatomic) UIButton *runButton;
+@property(nonatomic) UISegmentedControl *modeControl;
 @property(nonatomic) NSMutableArray<NSString *> *pendingLogs;
 @property(nonatomic) BOOL logFlushPending;
 @property(nonatomic) BOOL running;
@@ -61,7 +62,30 @@ static NSString *SystemValue(const char *name)
     [self.runButton addTarget:self action:@selector(run)
              forControlEvents:UIControlEventTouchUpInside];
 
+    // The socket carrier is a choice, not a default, and it has to be made
+    // before krw_init: everything downstream keys off that one answer.  ANE is
+    // the proven path.  DRY RUN walks every struct offset the carrier needs and
+    // stops one instruction before the single irreversible store, so a wrong
+    // offset prints instead of panicking -- run it first on a build whose
+    // offsets are not yet proven.  SOCKET installs for real.
+    self.modeControl = [[UISegmentedControl alloc] initWithItems:@[
+        @"ANE", @"DRY RUN", @"SOCKET"]];
+    self.modeControl.translatesAutoresizingMaskIntoConstraints = NO;
+    self.modeControl.selectedSegmentIndex = 0;
+    self.modeControl.selectedSegmentTintColor = UIColor.whiteColor;
+    [self.modeControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: UIColor.whiteColor,
+        NSFontAttributeName: [UIFont monospacedSystemFontOfSize:12
+                                                         weight:UIFontWeightSemibold]
+    } forState:UIControlStateNormal];
+    [self.modeControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: UIColor.blackColor,
+        NSFontAttributeName: [UIFont monospacedSystemFontOfSize:12
+                                                         weight:UIFontWeightSemibold]
+    } forState:UIControlStateSelected];
+
     [self.view addSubview:self.output];
+    [self.view addSubview:self.modeControl];
     [self.view addSubview:self.runButton];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -70,7 +94,15 @@ static NSString *SystemValue(const char *name)
                                                   constant:12],
         [self.output.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
                                                    constant:-12],
-        [self.output.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor],
+        [self.output.bottomAnchor
+            constraintEqualToAnchor:self.modeControl.topAnchor constant:-8],
+        [self.modeControl.leadingAnchor
+            constraintEqualToAnchor:self.output.leadingAnchor],
+        [self.modeControl.trailingAnchor
+            constraintEqualToAnchor:self.output.trailingAnchor],
+        [self.modeControl.bottomAnchor
+            constraintEqualToAnchor:self.runButton.topAnchor constant:-8],
+        [self.modeControl.heightAnchor constraintEqualToConstant:32],
         [self.runButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.runButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.runButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor
@@ -143,7 +175,8 @@ static NSString *SystemValue(const char *name)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
         self.running = NO;
-        self.runButton.enabled = status != KRWStatusOK;
+        self.modeControl.enabled = YES;
+    self.runButton.enabled = status != KRWStatusOK;
         [self.runButton setTitle:status == KRWStatusOK ? @"PASS" : @"TRY AGAIN"
                          forState:UIControlStateNormal];
     });
@@ -158,9 +191,29 @@ static NSString *SystemValue(const char *name)
     [self.runButton setTitle:@"INITIALIZING" forState:UIControlStateNormal];
     [self appendStage:@"1/2  Initialize"];
     [self append:@"Resolving KASLR and preparing the kernel primitive."];
+    // Read the picker here, on the main thread, and freeze it for the run.
+    NSInteger selectedMode = self.modeControl.selectedSegmentIndex;
+    self.modeControl.enabled = NO;
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+        // A launch argument wins, for runs driven from Xcode; otherwise the
+        // on-screen picker decides.  Either way this lands before krw_init.
+        int socketMode = (int)selectedMode;
+        if ([arguments containsObject:@"--socket-carrier"]) socketMode = 1;
+        else if ([arguments containsObject:@"--socket-dryrun"]) socketMode = 2;
+        krw_set_socket_carrier(socketMode);
+        if (socketMode != 0) {
+            [self append:socketMode == 1
+                ? @"Socket carrier: INSTALL. krw_init will open the carrier and "
+                   @"stop the ANE. Opening it costs about twenty sequential ANE "
+                   @"reads, so initialization will take minutes, and the store to "
+                   @"so_rcv tail cannot be undone."
+                : @"Socket carrier: DRY RUN. Every offset the carrier needs is "
+                   @"read and checked, then it stops before the one irreversible "
+                   @"store. Nothing is written and the ANE path still runs the "
+                   @"proof. Look for SOCKET_MBUF_DRYRUN in the log."];
+        }
         BOOL kaslrOnly = [arguments containsObject:@"--kaslr-only"];
         BOOL standardProofDuringInit =
             [arguments containsObject:@"--krw-proof"];

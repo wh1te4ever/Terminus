@@ -858,6 +858,48 @@ sleep per read short until a census of the carrier loads caught it. It is now
 reported as `final_unfreeze_ms` on the `KREAD RESTORE_REFRESH` line. Four
 settles are 3.6 s of every read.
 
+**That fourth settle has now been priced and removed, and it is three again.**
+The 40CB run put it at 900 ms x 6 reads = 5,400 ms and showed it waits for
+nothing: between it and the function's return there is no `HostVMInfo64Copy`,
+no `loadModelData`, no `read64`, no `write64`, no `zero64` and no other
+`usleep` — only emits, the code 38-43 gates and comparisons over `NSData`
+already in hand, and the last kernel sample (`relayRearmedCheck`) is taken
+*before* the final disarm. **It is not a clean 5,400.** Twice in that run the
+idle gap discounted the next max store — read 3's control freeze cost 570 ms
+and read 5's ZEROPROB raise 1,190, against ~1,724 cold — so 1,688 ms goes back
+to the carrier and the real saving is **3,712 ms**. `final_unfreeze_ms=0` only
+proves the removal shipped; **`skipped_zero_restores` holding at 3 on all six
+reads is what proves it was safe**, because the next read's `relayBefore` is
+sampled *before* that read's pre-restore settle, so nothing absorbs late
+parser bookkeeping landing in `+0xa0`/`+0xa8`/`+0xc0`. Revert on
+`skipped_zero_restores=0`.
+
+**The settle-adjacency law, proven 6/6.** A `write64_max` issued immediately
+after a >=900 ms idle gap **with no model load in between** costs 843 ms mean
+(902, 842, 886, 837, 770, 822). The same store after another model load costs
+1,724 (1731, 1705, 1812, 1676, 1680, 1741). After a gap but with **one**
+`zero64` in between it costs 1,769 (1758, 1753, 1766, 1790, 1758, 1790) — one
+intervening load destroys the whole discount. **Adding a sleep to earn it is a
+net loss** (pay 900, save ~860); only an already-paid gap can be spent. All six
+843 ms samples are the one address `0xfffffff03857c0f0 <- UINT64_MAX`; the only
+non-control bare max in the run cost 1,190, so use 1,190 and not 843 when
+projecting anything outside the control record.
+
+**Held, not shipped: eliding the clear in front of a proven zero.** In
+`cleanWrite`'s store the target's current value is already in
+`originalWords[index]`, from a verified `read64AtAddress`. Where it is zero,
+`max(0, v) == v` and the destructive clear buys nothing: 551 ms of `zero64` on
+the 40CB TERMINUS store, plus up to ~1,004 ms of discount on the max that
+follows. This is **not** what the `DO NOT SKIP THE TRANSIENT CLEAR` banner
+forbids — that was the *retarget* path, an unconditional skip, in front of a
+*lowering*, with no read-back, and it served `0x...3818` for a read of
+`0x...3810` on 2026-12-27. Here the zero is proven, the per-qword code 74
+read-back is kept, and a stale snapshot fails safe (the only writer that can
+diverge `originalWords` is the read-sink collateral, which writes zeros).
+**Do not extend it to the retarget.** Ship it in its own build: it and the
+fourth-settle removal compete for the same 900 ms gap before that store, so
+together they are 4,263 ms, not 5,267, and neither can be attributed.
+
 Measuring the rest of the hot path moved most of the weight somewhere else
 again. A `write64_max` carrier load costs ~1822 ms against a `zero64` load's
 ~423 ms, and the gap is not the carrier: `loadH12ClonedModelData` drains every
@@ -912,11 +954,30 @@ is not:
   damage, writes it back, verifies it against itself and prints
   `rollback=PASS` having restored nothing.
 
-**Two ways to misread the log.** `cache_mode=frozen` is an ivar, not an
+**Three ways to misread the log.** `cache_mode=frozen` is an ivar, not an
 observation: it renders `_readPrimeOnly ? "prime-only" : "frozen"`, so the
 zero-via-sink legs print `frozen` next to `preflight_ms=22` on a leg that
 skipped the freeze entirely. And `kread64 begin` is not `kread64 PASS` — the
-45E1 run has nine of the first and seven of the second.
+45E1 run has nine of the first and seven of the second. Third: on this row
+`relay_restore_mode=` and `restore_mode=` **disagree by construction**. The
+copyout line resolves `h12NativeReadCarrier` and prints `refresh-verified`;
+the `kread64 PASS` line one emit later tested only `_readPrimeOnly` and printed
+`exact` for the same read, six times out of six in the 40CB run. Fixed, but a
+log from before that fix shows both. And `republished_at_disarm` could never
+have said anything: it is a whole-record `RelayBytesEqual` over 0x1a0 bytes
+between the frozen pre-read snapshot and an **unfrozen** live sample, so `0` is
+the only value it can take. The slot-level `rearmed_low`/`rearmed_high`/
+`forged_low`/`forged_high` fields replace it, and they are still only
+necessary, never sufficient — they are measured with the restore loop running.
+
+**`preflight_ms` is not a stage, it is the freeze pair.** Across the 40CB run
+the six `preflight_ms` values sum to 18,945 ms and the two `write64_max` to the
+control record that immediately precede each read sum to 18,787 — **99.17%**,
+residual 22 to 43 ms per read. Negative control: the `ZERO_VIA_SINK` leg has no
+freeze pair and reports `preflight_ms=23`. So "shorten preflight" and "lower the
+`write64_max` mean" are the same milliseconds, and so is any plan to stop
+re-freezing: control-record traffic is 24 stores and 34,191 ms, **38.1% of all
+max time**, split freeze 18,787 / refreeze 15,404. Count it once.
 
 **Do not add a carrier saving to a read saving.** Of the 66 `write64_max` in
 that run, 49 (76,059 ms, 72.9% of all max time) and all 28 fixed settles are
@@ -1181,6 +1242,20 @@ passing run that was rare only by accident — 23 of the 25 reads returned
 `HOST_VM_INFO64` relay perturbed afterwards. The skip is still correct; it just
 saves less than "50 rounds, all unverified" suggests on its own.
 
+**Half of that paragraph is now refuted, and the half that survives matters.**
+The baselines `0x21cb0`/`0x10c9a` above are the 45E1 run's, 25 reads. On the
+40CB run the composed restore put the raised halves back exactly — read 1 took
+`relay+0x48`/`+0x90` from `0xfeedfacf`/`0x0100000c` down to `0x23da7`/`0x14bac`,
+reads 3 and 4 did the same from `0x494e5553`/`0x5445524d` — and the whole run
+contains **zero** `RESTORE_RETRY` and **zero** `RESTORE_RETRY_RESULT` lines.
+So *"max cannot lower them back"* and *"takes the full two retry rounds"* are
+both wrong: the composed restore is a clear plus a max, and the clear lowers.
+What is still true is *"`relayRestored` still differs"* — reads 1, 3 and 4 do
+open the gate at `krw.m:4610`, then break immediately on `retryCount == 0` and
+print `RESTORE_RETRY_SKIPPED`. **Read the sign of this correctly:** the restore
+loop working better than this section claimed is a reason to KEEP it, not a
+reason to drop it. Nothing here unblocks removing the loop.
+
 Also corrected: `READ_SETUP RETARGET loads=` was the constant 2 per composed
 write. With the dead clear skipped a composed write is one load, so the line
 overstated the retarget by half on this row. It now counts what was issued.
@@ -1335,3 +1410,257 @@ delay, about 9 s per read, and that delay is what keeps the composed write's
 store window open — the thing whose removal broke the engine two runs ago.
 Shortening it is a hardware-timing experiment, not an analysis, and it should be
 run as one.
+
+
+### The fourth settle, measured on hardware
+
+Priced and removed, then run: 131,392 ms -> 125,817 ms. Of that, **4,177 ms is
+attributable** to the removal, against a 3,712 ms projection; the other 1,398 ms
+was KASLR converging on the first try instead of the third, which is luck and
+not a change. The safety line held on every read: `skipped_zero_restores=3`
+six times out of six, zero `RESTORE_RETRY` rounds in the whole run.
+
+**The 1,688 ms it gives back showed up exactly where the model said it would.**
+Removing the settle means the next kernel touch pays the cold cost instead:
+read 3's control freeze went 570 -> 1,496 ms and read 5's `ZEROPROB` store went
+1,190 -> 2,007 ms. Two predictions, two hits, which is the only reason to trust
+the rest of the settle model.
+
+**What the new slot-level fields proved, and what they still cannot.** Read 1's
+restore put `0xde04` at `relay+0x90`; the rearmed sample holds `0xd437`. Nothing
+in Terminus wrote that, so the disarm provably makes the kernel reassign over
+the relay rather than leave it. The forged halves (`0xfeedfacf`/`0x0100000c`)
+are gone from the rearmed sample even though `0xfeedfacf` is far above
+`0x3c905`, which neither a monotonic nor a retaining relay could produce. It is
+still measured with the restore loop running, so it says nothing about what
+happens when that loop does not run -- the case for keeping the loop rests on
+`restoreIssued` being initialised `YES` at krw.m:4499, which makes code 38
+structurally unfirable, and not on this.
+
+**`before_saved_ms` answered its own question with "leave it alone".** The fsync
+barrier costs 20-41 ms and the whole preflight residual is 22-43 ms, so the
+barrier is essentially all of it. Ceiling for removing it: 158 ms, or 0.12% of
+the run. That is a measurement whose result is "do not bother", which is why it
+was worth taking.
+
+### Where the run actually goes, at the API level
+
+The four `KRW_API` lines are per-call durations, and they sum to the run:
+
+| call | ms | share |
+|---|---|---|
+| `INIT` | 2,732 | 2.2% |
+| `kreadbuf` | 28,289 | 22.5% |
+| `kwritebuf` (TERMINUS) | 38,218 | 30.4% |
+| `kwritebuf` (zero) | 56,578 | 45.0% |
+| | **125,817** | |
+
+Six ANE reads carry all of it. `restore_ms` is ~11,350 on every single one --
+68,158 ms, **54% of the run** -- and the restore loop is the one thing already
+adjudicated unremovable. The zero write costs 18 s more than the raise because
+its envelope is two qwords, not one: the read-sink lowering clobbers exactly
+T+0x08, so the guard qword has to be snapshotted. That guard is already
+conditional on a zero actually being written, and there is no 16-byte bulk
+window to fold the two snapshots into, because capability bit 12 is clear in
+`0x29ff`. **The ANE path is at its floor.**
+
+### The guard skip, and a capability bit this row should never have claimed
+
+Found 2026-12-28 while pricing the guard snapshot as a latency candidate. It is
+not a latency result.
+
+`cleanWriteAtAddress` reserves the qword at T+0x08 as a guard because a lowering
+through the read sink clobbers exactly that address. It then repairs it --
+**except** on one path. krw.m:7443:
+
+```objc
+if (unchanged && previousLowered && guardWord != 0 &&
+    thisWord == guardWord && originalWords[index] == 0) {
+```
+
+`originalWords[index]` is the **pre-store snapshot**, not a post-store
+re-read, so the condition reads "the guard held zero before we started". Where
+it holds, the repair is skipped -- saving one store and one ~18 s verify read --
+and the sink collateral is left where it landed. On iPhone12,3 / 24A446,
+2026-12-28:
+
+```
+CLEAN_WRITE PROGRESS phase=guard-skipped pointer=0xfffffff03c483818 reason=guard-held-zero
+KRW_API kwritebuf PASS address=0xfffffff03c483810 size=0x8 route=sealed-exact transient_zero=1 neighbors_restored=0
+```
+
+**The skip is correct.** It is the cheap half of a trade the code already
+argues for in its own banner ("The dirt moves, it does not go away"). What was
+wrong is that the same row advertised `KRWCapabilityNeighborPreserving`.
+
+**What is observed and what is inferred.** Observed: the guard held zero before
+the store (`kread64 PASS target=0xfffffff03c483818 value=0x0`), the sink fired
+(`ZERO_VIA_SINK issued ... loaded=1`), the repair was skipped, and the API
+returned PASS. Inferred: that the guard is now dirty. This run never reads
+0xfffffff03c483818 again -- confirming it would cost another 18 s read, which is
+a spend, not a saving. The inference rests on program order (the collateral
+stores precede the sink store in the same function) and on a direct hardware
+observation from the same build recorded earlier in this file,
+`kread64 PASS target=0xfffffff045cdf820 value=0x000000e800000004`.
+
+**The damage is sealed, which is why this is a contract defect and not a
+corruption bug.** The code 83 gate at krw.m:2985 refuses a durable zero unless
+the whole of `[T-bias, T+0x28)` lies inside the scratch window, so T+0x08 is
+always inside the span this row owns. No arbitrary kernel qword is at risk
+today.
+
+**The fix, and the one that was rejected.** Failing the call instead --
+`_sinkZeroIssued && !neighborsRestored` raising a code 76 -- was the obvious
+move and is wrong: it turns that same run's third `kwritebuf` into a FAIL and
+regresses a passing liveness proof, in order to report dirt the code 83 gate
+already confines. So the bit is withdrawn from the two rows that set
+`zeroViaReadSinkBias` instead, and `capabilities` for iphone12,3-24A446 goes
+`0x2bff -> 0x29ff`. Nothing in the tree reads the bit (krw.h:29 is its only
+other mention), so this corrects a header promise rather than a live caller.
+`tests/audit_static.py` now enforces it structurally, and also proves the
+two-row list is still exhaustive, so a row added later cannot acquire a sink
+bias and slip past the check.
+
+### Three latency candidates, all refused
+
+Priced on run 4644 (125,909 ms) and each put to an adversarial refutation.
+
+| | nominal | verdict |
+|---|---|---|
+| Elide the clear inside the restore loop | 705 ms | **held** -- break-even needs ~96% accuracy |
+| Reuse the just-verified read (reads 3 and 4 are identical) | 16,735 ms | **refused** -- can return a wrong answer |
+| Avoid the guard snapshot | 22,328 ms | **refused** -- no safe form exists |
+
+The middle one is the instructive failure. Reads 3 and 4 really are the same
+address, the same value, with no Terminus write between them, so the redundancy
+is real. But krw.m:7421 short-circuits a store whose target already holds the
+desired value, so a stale cache entry would make the store vanish entirely --
+no kernel read, no code 74 read-back -- and `CLEAN_WRITE PASS` would print with
+`changed=0`. Worse, rollback's oracle would be the cache itself, so it cannot
+detect its own staleness and would print `rollback=PASS`. B1 is safe because a
+monotonic max cannot lower a changed target and the read-back therefore fails
+loudly; this inverts that property.
+
+The third one corrected its own premise upward: the guard snapshot costs
+22,328 ms, not 18,612, because read 5 moves the read context to the guard's
+envelope and the following sink leg pays a 4-load retarget to move it back
+(`loads=4 elapsed_ms=3716`, against `loads=0` where the target is unchanged).
+Reversing the snapshot order does not help -- 0+4+4 and 4+4+0 are the same
+eight loads.
+
+The first is held rather than refused, and the reason is a cost asymmetry worth
+recording: eliding the clear in front of the relay+0x48 / relay+0x90 restores
+saves ~705 ms when the slots really were zero, but a wrong guess costs one full
+retry round -- a 900 ms settle plus a composed pair, ~2,760 ms. Break-even sits
+near 96% accuracy, and the slots are live monotonic counters that the restore
+window itself republishes. Revisit only behind a self-watching field, the way
+B2 shipped behind `skipped_zero_restores`.
+
+### The socket carrier: derived, validated, and deliberately inert
+
+The four `kSocketTargets` constants for `iphone12,3-24A446` are now derived:
+`0xfffffff00ad62f88`, `0xfffffff007c77070`, `0xfffffff007c77078`,
+`0xfffffff00ad23f78`. The derivation is in `tools/derive_socket_targets.py` and
+needs no symbols and no IDA, which matters because these kernelcaches are
+stripped.
+
+**The validation is the point, not the derivation.** The two 24B156 rows shipped
+with no derivation record anywhere in the repo, so nothing could say whether
+they had ever been right. Running the same method against the 24B156
+kernelcache -- the one whose SHA-256 `device_profiles/iphone12,8-24b156.json`
+already records -- reproduces **all four of its hardcoded values exactly**, each
+as the *unique* match in `__TEXT_EXEC`, and independently lands on the three
+code addresses that row's own comment names. Named, not branch-guessed:
+`pidHashDescriptor` is XNU `smr_hash pid_hash`; the aperture pair is the PA->VA
+range table and its live count; `socketDebug` is XNU `socket_debug`, the global
+guarding `SBLASTMBUFCHK(sb, __func__)`.
+
+**A row alone must never switch it on, so it does not.**
+`supportsStableSocketCarrier` is read at seven places, and a YES rewires all of
+them: `krw_init` opens the carrier and then stops the ANE, after which
+`kreadbuf` and `kwritebuf` answer `KRWStatusNotReady` instead of falling back.
+Opening it costs about **twenty sequential ANE reads** -- the pid-hash walk and
+the `proc -> task -> map -> pmap` chain are pointer chases, and there is no bulk
+session to batch them into -- so roughly 300 s.
+
+**So it is a throughput win and not a latency win, and the break-even is about
+twenty operations.** It covers 97.8% of this run and would still make this run
+slower, because the run issues three buffer operations and then exits. For a
+long-lived server it is the whole game: pay once, then every read and write is
+a syscall. That is the same trade the ANE-vs-socket discussion elsewhere
+describes as "instant RW, but not stable RW". The row therefore ships behind
+`krw_set_socket_carrier(1)` or `KRW_SOCKET_CARRIER=1`, default off.
+
+**Still open before it is production.** The nine XNU struct offsets the probe
+walks are still 24B156-derived and unvalidated on 24A446; the fd branch has no
+end-to-end check like the pmap branch's marker read-back, only a weak
+`(flags & 0x104) == 0x104`; and the irreversible max store lands right after
+it. `keepCarrier:NO` probe mode still has exactly one caller, krw.m:5617,
+passing `YES`.
+
+
+### The socket carrier, on hardware
+
+Run of 2026-12-28, iPhone12,3 / 24A446, carrier INSTALLED:
+
+    SOCKET_MBUF_CARRIER ACTIVE profile=iphone12,3-24A446 socket=0xffffffdf80734040
+      alias=0xfffffff0a97c8000 reads_setup=23 ane_setup_writes=1 mutex_poisoned=0
+    KRW_API SOCKET_REGRESSION PASS profile=iphone12,3-24A446 read=1 write_restore=1
+      repeated_reads=128 ane_per_operation=0 mutex_poisoned=0
+    SOCKET_MBUF_CARRIER DEINIT PASS queue_restored=1 mutex_poisoned=0 fds_closed=2
+      page_released=1 retained=0 reads=135 writes=2
+
+**The four derived constants are right, and so are all fourteen struct offsets.**
+The probe walked every one of them, the physical-alias marker read-back passed,
+128 repeated socket reads ran at `ane_per_operation=0`, and the carrier tore
+down clean -- queue restored, no mutex poisoning, nothing retained. No panic.
+
+**Two independent confirmations, from opposite directions.** The device result
+above, and a static comparison of all fourteen offsets across both kernelcaches:
+every one `same`, every one `proven`, every one re-verified by an adversarial
+refuter that re-ran the disassembly rather than trusting the quote. Zero
+corrections. The strongest single piece of static evidence is
+`stp xzr, xzr, [x19, #0x90]` inside soreceive's SB_EMPTY_FIXUP, present in both
+builds, which pins `sb_mbtail` and `sb_lastrecord` to adjacent slots at 0x90/0x98
+in one instruction -- and 0x90 is the irreversible store's target.
+
+**The cost model was right in shape and low on magnitude.** Projected about
+twenty sequential ANE reads; measured twenty-three, at a mean of 22,412 ms each
+(min 20,581, max 29,779). Those reads are **515,490 of the 526,221 ms install,
+or 98.0%** -- the install *is* the reads, as predicted. The projection of ~300 s
+assumed ~15 s a read and was therefore 43% low; the shape of the claim held and
+the constant did not.
+
+| | ANE path | socket carrier |
+|---|---|---|
+| install | 2,732 ms | 526,221 ms |
+| per buffer op | ~28,289 ms | **~0 ms** (syscall) |
+| break-even | | **18.6 reads** |
+| this run's 131 reads + 2 writes | 63.3 min | **8.8 min** |
+
+**So the earlier judgement stands and is now measured: a throughput win, not a
+latency win.** The four-call conformance proof would still be slower with the
+carrier on. This run did 133 operations and was 7.2x faster. For a CTF server
+the question is not close.
+
+**What the run does NOT show.** B1 is still untested: the socket route never
+calls `write64ExactAtAddress:`, so no `write64_exact PASS` line appeared and the
+clear-elision has still never executed on hardware. The dry run also never
+executed -- the SOCKET segment was selected, not DRY RUN -- so the mode that
+exists to make a wrong offset survivable has itself not been exercised. It stays
+in for the next port, where the offsets will not already be known good.
+
+**One thing it shows better than before.** B2's safety line held across
+**twenty-three** reads this time instead of six: `skipped_zero_restores=3` and
+`final_unfreeze_ms=0` on every one, and zero real restore retries -- the 22
+`RESTORE_RETRY` hits in the log are all `RESTORE_RETRY_SKIPPED`, which is the
+gate declining to retry, not a retry.
+
+**Residuals, neither of them an offset.** The `0x100` bit of the
+`(sb_flags & 0x104) == 0x104` gate is still unidentified, so the gate's
+discriminating power against a wrong `socketAddress` is weaker than the mask
+suggests -- `SB_RECV` (0x4) and `SB_NOCOMPRESS` (0x1000) are proven, 0x100 is
+not. And `pmap + 0x08` being the *physical* root is inferred from what the SPTM
+install path consumes rather than proven by a self-labeling string; krw.m:5989
+tests `(rootVA & pageMask) != (rootPA & pageMask)`, so a swap of the two fails
+safe at runtime.

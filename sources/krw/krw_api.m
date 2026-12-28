@@ -186,6 +186,13 @@ static int RunStableAPIRegressionLocked(void) {
     return KRWStatusOK;
 }
 
+// Must be called before krw_init(): supportsStableSocketCarrier is first read
+// inside it, and everything downstream keys off that one answer.
+void krw_set_socket_carrier(int mode) {
+    KRWSetSocketCarrierEnabled(mode == 1 ? YES : NO);
+    KRWSetSocketCarrierDryRun(mode == 2 ? YES : NO);
+}
+
 int krw_init(krw_log_block_t logger) {
     uint64_t start = mach_absolute_time();
     NSRecursiveLock *lock = GlobalLock();
@@ -225,6 +232,21 @@ int krw_init(krw_log_block_t logger) {
                     bulkError.localizedDescription ?: gContext.lastError);
             }
             [gContext recordAPIEvent:@"KRW_API BULK_PROBE PASS"];
+        }
+        if (KRWSocketCarrierDryRunRequested()) {
+            // Read-only: it reaches the store and stops.  A failure here is a
+            // finding, not a fatal error -- the ANE path is untouched either
+            // way, so the run goes on and the log carries the verdict.
+            NSError *dryError = nil;
+            if (![gContext runSocketMbufProbeKeepingCarrier:NO
+                                                     dryRun:YES
+                                                      error:&dryError]) {
+                [gContext recordAPIEvent:[NSString stringWithFormat:
+                    @"KRW_API SOCKET_DRYRUN FAIL %@",
+                    dryError.localizedDescription ?: @"unknown"]];
+            } else {
+                [gContext recordAPIEvent:@"KRW_API SOCKET_DRYRUN PASS"];
+            }
         }
         if ([gContext supportsStableSocketCarrier]) {
             NSError *carrierError = nil;

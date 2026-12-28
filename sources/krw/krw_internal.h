@@ -90,6 +90,13 @@ NS_ASSUME_NONNULL_BEGIN
                                size:(size_t)size
                               error:(NSError **)error;
 - (BOOL)closeStableSocketCarrierWithError:(NSError **)error;
+/// Walks every offset the socket carrier needs and stops immediately before the
+/// irreversible max store to socketAddress + 0x90, so a wrong struct offset
+/// shows up as a log line instead of as a panic. Pass dryRun:YES with
+/// keepCarrier:NO; it installs nothing and writes nothing.
+- (BOOL)runSocketMbufProbeKeepingCarrier:(BOOL)keepCarrier
+                                  dryRun:(BOOL)dryRun
+                                   error:(NSError **)error;
 - (BOOL)endBulkReadSessionWithError:(NSError **)error;
 - (BOOL)isBulkReadSessionActive;
 - (BOOL)cleanWriteAtAddress:(uint64_t)address
@@ -101,5 +108,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)runProofWithError:(NSError **)error;
 
 @end
+
+/// Turns the stable socket carrier on or off for this process.  Off by
+/// default even where kSocketTargets has a matching row: see the comment on
+/// gSocketCarrierOptIn for why a row alone must not switch seven call sites.
+FOUNDATION_EXPORT void KRWSetSocketCarrierEnabled(BOOL enabled);
+/// Requests the read-only dry run instead of a real carrier.  Ignored when the
+/// full carrier is enabled, so the two can never both be in force.
+FOUNDATION_EXPORT void KRWSetSocketCarrierDryRun(BOOL dryRun);
+FOUNDATION_EXPORT BOOL KRWSocketCarrierDryRunRequested(void);
 
 NS_ASSUME_NONNULL_END

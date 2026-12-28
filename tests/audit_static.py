@@ -552,12 +552,41 @@ def main() -> None:
         assert ".zeroViaReadSinkBias = 0xa0," in row, ident
         assert "DOES NOT STORE ON ANE 10.19.6" in row, (
             "%s must say why the native carrier is bypassed" % ident)
+        # A READ-SINK ROW CANNOT PROMISE NEIGHBOUR PRESERVATION.  Withdrawn
+        # 2026-12-28.  Its requested zero is `str xzr,[x26,#0xa0]`, and the
+        # same function's `str w0,[x26,#0xa8]` / `str w9,[x26,#0xac]` land on
+        # T+0x08.  cleanWriteAtAddress reserves that qword and repairs it --
+        # except where the guard held zero BEFORE the store, which the skip at
+        # krw.m:7443 takes on purpose to save a store and an 18 s verify read.
+        # There the collateral stays and the neighbour is not preserved; the
+        # engine reports neighbors_restored=0 while the bit claimed otherwise.
+        # Failing the call instead was rejected: it regresses a passing proof
+        # to report dirt the code 83 gate already confines to this row's own
+        # scratch window.
+        assert "KRWCapabilityNeighborPreserving |" not in row, (
+            "%s sets zeroViaReadSinkBias and must not advertise "
+            "KRWCapabilityNeighborPreserving -- its zero displaces T+0x08 and "
+            "the guard-skip path does not repair it" % ident)
+        assert "KRWCapabilityNeighborPreserving IS NOT ADVERTISED HERE." in row, (
+            "%s must record WHY the bit is absent, or the next port will "
+            "copy it back in" % ident)
+        assert "THE SKIP IS CORRECT; THE ADVERTISEMENT WAS NOT." in row, ident
     for ident in ("iphone12,1-24B156", "iphone12,3-24B156", "iphone12,8-24B156",
                   "ipad16,1-24B156", "iphone19,4-24C65"):
         row = profiles.split('.identifier = "%s"' % ident, 1)[1].split(
             ".identifier =", 1)[0]
         assert ".zeroViaReadSinkBias" not in row, (
             "%s has a working native zero carrier and must keep it" % ident)
+    # The two-row list above is hardcoded, so prove it is still exhaustive:
+    # any NEW row with a sink bias must be added to it, not silently skipped.
+    sink_rows = [m.group(1) for m in re.finditer(
+        r'\.identifier\s*=\s*"([^"]+)"((?:(?!\.identifier\s*=).)*)', profiles,
+        re.S) if re.search(r'\.zeroViaReadSinkBias\s*=\s*(?!0\s*[,;])', m.group(2))]
+    assert sink_rows == ["iphone12,3-24A446", "iphone12,8-24A446"], (
+        "the read-sink row set changed to %r -- extend the loop above (and "
+        "decide the NeighborPreserving question for the new row) rather than "
+        "editing this list" % (sink_rows,))
+    assert profiles.count("KRWCapabilityNeighborPreserving |") == 6
     assert ("forgedReadSink = _zeroViaSinkTarget - _profile->zeroViaReadSinkBias;"
             ) in engine_init
     assert "ZERO_VIA_SINK issued target=%@ sink=%@ bias=0x%x" in engine_init
@@ -612,12 +641,159 @@ def main() -> None:
     assert "const BOOL batchThisRead = !_bootstrapBufferedLogging &&" in engine_src
     assert "if (!_readPrimeOnly && _zeroViaSinkTarget == 0) {" in engine_src
     assert "final_unfreeze_ms=%llu" in engine_src
-    assert "finalUnfreezeMs = 900;" in engine_src
+    assert "finalUnfreezeMs = 0;" in engine_src
+    assert "usleep(900 * 1000);\n            }" not in engine_src
+    assert "PRICED, THEN REMOVED." in engine_src
+    assert "Revert on skipped_zero_restores=0." in engine_src
+    assert "rearmed_low=0x%08x rearmed_high=0x%08x " in engine_src
+    assert "forged_low=0x%08x forged_high=0x%08x" in engine_src
+    assert "WHAT THEY DO NOT PROVE." in engine_src
+    assert "before_saved_ms=%llu profiled_sink=1" in engine_src
+    assert "uint64_t beforeSavedMs = ElapsedMilliseconds(beforeSaveStart);" in engine_src
+    assert '(h12NativeReadCarrier ? @"refresh-verified" : @"exact"),' in engine_src
+    assert '_readPrimeOnly ? @"natural-refresh" : @"exact",' not in engine_src
+    # B1: the clear may only be elided where the caller PROVED the zero, and
+    # the read-back that catches a stale proof must stay.
+    assert "(value != UINT64_MAX) && !(knownCurrentValid && knownCurrent == 0);" in engine_src
+    assert "knownCurrent:originalWords[index]" in engine_src
+    assert "knownCurrentValid:YES" in engine_src
+    assert "knownCurrent:0 knownCurrentValid:NO error:error]" in engine_src
+    assert "DO NOT EXTEND THIS TO THE RETARGET." in engine_src
+    # B1 has to SAY it fired, not leave it to an absent zero64 line.
+    assert "clear_elided=%d known_current_valid=%d" in engine_src
+    assert ("!(value == 0 && _profile->zeroViaReadSinkBias != 0) &&\n"
+            "            (value != UINT64_MAX) && knownCurrentValid && "
+            "knownCurrent == 0;") in engine_src, (
+        "clear_elided must exclude the requested-zero sink branch, which is "
+        "taken before transientTargetZero is consulted and elides nothing"
+    )
+    assert "A stale snapshot fails SAFE" in engine_src
+    assert "code:74 userInfo:@{NSLocalizedDescriptionKey:" in engine_src, (
+        "the read-back that makes a stale zero loud instead of silent"
+    )
+
+    # --- the derived iphone12,3-24A446 socket row, and its safety gate ------
+    # The four values. Pinned literally: a silent edit to any one of them is a
+    # kernel write at a wrong address, and the first three reads that would
+    # catch it are all bounds checks that garbage can pass.
+    assert '{"iphone12,3-24A446", 0xfffffff00ad62f88ULL,' in engine_src
+    assert "0xfffffff007c77070ULL, 0xfffffff007c77078ULL," in engine_src
+    assert "0xfffffff00ad23f78ULL}," in engine_src
+    # The structural invariant both known rows obey, recomputed from the source
+    # rather than restated, so it cannot drift: the table pointer is exactly one
+    # qword above the count pointer.
+    socket_table = engine_src.split("static const KRWSocketTarget kSocketTargets[]", 1)[1]
+    socket_table = socket_table.split("};", 1)[0]
+    rows = re.findall(
+        r'\{"([^"]+)",\s*(0x[0-9a-fA-F]+)ULL,\s*'
+        r'(0x[0-9a-fA-F]+)ULL,\s*(0x[0-9a-fA-F]+)ULL,\s*(0x[0-9a-fA-F]+)ULL\}',
+        socket_table)
+    assert len(rows) == 3, "kSocketTargets should hold three rows, found %d" % len(rows)
+    for ident, pid_hash, ap_count, ap_table, sock_debug in rows:
+        assert int(ap_table, 16) - int(ap_count, 16) == 8, (
+            "%s: apertureTablePointer must be apertureCountPointer + 8" % ident)
+        assert int(pid_hash, 16) > int(sock_debug, 16), (
+            "%s: the hash descriptor sits above the debug flag on both known "
+            "rows; a swap of the two is the easy mistake" % ident)
+    # The derivation record. These rows had none until 2026-12-28, which is why
+    # nobody could tell whether they had ever been right.
+    assert "THE ONLY ROW IN THIS TABLE WITH A DERIVATION RECORD." in engine_src
+    assert "5d69eb50843f581d395f6f944c2628b04da2f10bbb62e28fc06467d674c06d17" in engine_src, (
+        "the 24B156 kernelcache the method was validated against"
+    )
+    assert "0xfffffff00a6c69c8 (24B156: 0xfffffff00a665d84)" in engine_src
+    assert "0xfffffff00a74e310" in engine_src
+    assert "the 24-byte" in engine_src and "stride this file assumes" in engine_src
+    # The gate. A row alone must never switch the seven call sites: krw_init
+    # opens the carrier and stops the ANE, and kreadbuf then refuses to fall
+    # back, so a row that silently activates turns a 126 s run into a ~300 s one
+    # and removes the only working path if a constant is wrong.
+    assert "A ROW IN kSocketTargets IS NOT PERMISSION TO USE IT." in engine_src
+    assert ("return SocketCarrierOptedIn() && "
+            "SocketTargetForProfile(_profile) != NULL;") in engine_src, (
+        "supportsStableSocketCarrier must require the opt-in as well as a row"
+    )
+    assert "KRW_SOCKET_CARRIER" in engine_src
+    assert "static BOOL gSocketCarrierOptIn = NO;" in engine_src, (
+        "the default has to stay off"
+    )
+    assert "socket carrier requires an exact 24B156 target" not in engine_src, (
+        "that refusal text predates the 24A446 row and is no longer true"
+    )
+
+    # --- the dry run: the whole probe minus one instruction ----------------
+    # THE PIN THAT MATTERS IS POSITIONAL. The dry run is only safe because it
+    # stops BEFORE the single irreversible act. If an edit ever moves the check
+    # below the store -- or deletes it -- the mode silently becomes destructive
+    # while still calling itself a dry run, which is the worst possible failure
+    # here. So this asserts the order in the file, not just the presence.
+    dry_stop = engine_src.index("dryRunStopped = YES;")
+    the_store = engine_src.index("write64MaxAtAddress:socketAddress + 0x90")
+    assert dry_stop < the_store, (
+        "the dry-run break must come BEFORE the irreversible max store to "
+        "socketAddress + 0x90; it is at %d and the store is at %d"
+        % (dry_stop, the_store)
+    )
+    # And the dry-run path must not be able to fall through into the store:
+    # setupWrites == 0 at the break is what lets the cleanup path close up with
+    # no repair to do, and that only holds if the break really leaves the block.
+    # (setupWrites |= 1U << 4 does sit between the two in file order -- that is
+    # the store's own bookkeeping, reached only when dryRun is NO.)
+    assert "break;" in engine_src[dry_stop:the_store], (
+        "the dry-run path must break out before reaching the store, not fall "
+        "through into it"
+    )
+    assert engine_src[dry_stop:the_store].count("setupWrites") == 1, (
+        "exactly one setup-write statement belongs between the dry-run break "
+        "and the store; more means something else was inserted"
+    )
+    assert "THE DRY RUN IS THE WHOLE PROBE MINUS ONE INSTRUCTION." in engine_src
+    assert "SOCKET_MBUF_DRYRUN REACHED_STORE" in engine_src
+    assert "irreversible_writes=0 setup_writes=%u carrier_installed=0" in engine_src
+    assert "would_store_to=%@ would_store_value=%@" in engine_src, (
+        "the dry run has to say where the store WOULD have gone"
+    )
+    assert "return gSocketCarrierDryRun && !gSocketCarrierOptIn;" in engine_src, (
+        "install and dry run must never both be in force"
+    )
+    # The dry run reports every one of the nine offsets' results, so a wrong
+    # one is visible in the log instead of as a panic.
+    for field in ("proc_ro=%@", "task=%@", "map=%@", "pmap=%@", "root_va=%@",
+                  "root_pa=%@", "file_table=%@", "fileproc=%@", "fileglob=%@",
+                  "socket=%@", "sb_flags=0x%08x"):
+        assert field in engine_src, (
+            "the dry run must report %s, or it cannot clear that offset" % field)
+
+    # --- the mode picker in the app ----------------------------------------
+    assert 'krw_set_socket_carrier(socketMode);' in app, (
+        "the mode has to be applied before krw_init"
+    )
+    assert '@"ANE", @"DRY RUN", @"SOCKET"' in app
+    assert app.index("krw_set_socket_carrier(socketMode);") < app.index("krw_init(logger)"), (
+        "krw_set_socket_carrier must run before krw_init: everything "
+        "downstream keys off that one answer"
+    )
+    assert "self.modeControl.selectedSegmentIndex" in app
+    assert "selectedSegmentIndex = 0;" in app, (
+        "the picker has to default to the ANE path"
+    )
     # The no-go list has to survive in the prose, or it gets re-tried.
     readme_prose = read(ROOT / "readme.md")
     assert "What not to touch, with reasons" in readme_prose
     assert "neighbouring qword as the\n  answer" in readme_prose
     assert "There are four of those, not three" in readme_prose
+    # The 40CB findings, or they get re-derived from scratch next session.
+    assert "The settle-adjacency law, proven 6/6" in readme_prose
+    assert "one\nintervening load destroys the whole discount" in readme_prose
+    assert "use 1,190 and not 843 when" in readme_prose
+    assert "priced and removed, and it is three again" in readme_prose
+    assert "Revert on\n`skipped_zero_restores=0`." in readme_prose
+    assert "Held, not shipped: eliding the clear in front of a proven zero" in readme_prose
+    assert "Do not extend it to the retarget." in readme_prose
+    assert "is not a stage, it is the freeze pair" in readme_prose
+    assert "38.1% of all\nmax time" in readme_prose
+    assert "a reason to KEEP it, not a" in readme_prose
+    assert "Three ways to misread the log" in readme_prose
     assert "50 RESTORE_RETRY rounds" in engine_init, (
         "the reason this work is dead must stay recorded with its evidence")
     assert engine_init.count(

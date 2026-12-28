@@ -230,7 +230,33 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityArbitraryMappedWrite |
             KRWCapabilityCrossQwordIO |
             KRWCapabilityCrossPageIO |
-            KRWCapabilityNeighborPreserving |
+            /* KRWCapabilityNeighborPreserving IS NOT ADVERTISED HERE.
+             * Withdrawn 2026-12-28, having been advertised since the row was
+             * written.  This row sets zeroViaReadSinkBias = 0xa0, so a
+             * requested zero is issued as `str xzr,[x26,#0xa0]` and the same
+             * function's `str w0,[x26,#0xa8]` / `str w9,[x26,#0xac]` land on
+             * T+0x08.  cleanWriteAtAddress reserves that qword as a guard and
+             * repairs it -- EXCEPT where the guard held zero BEFORE the store,
+             * which the skip at krw.m:7443 takes deliberately to save one
+             * store and one 18 s verify read.  On that path the collateral
+             * stays put and the neighbour is NOT preserved:
+             *   CLEAN_WRITE PROGRESS phase=guard-skipped reason=guard-held-zero
+             *   KRW_API kwritebuf PASS ... neighbors_restored=0
+             * observed together on iPhone12,3 / 24A446, 2026-12-28.
+             *
+             * THE SKIP IS CORRECT; THE ADVERTISEMENT WAS NOT.  Failing the
+             * call instead (code 76 on _sinkZeroIssued && !neighborsRestored)
+             * was considered and REJECTED: it turns that same run's third
+             * kwritebuf into a FAIL and regresses a passing liveness proof, in
+             * order to report dirt that the code 83 gate (krw.m:2985) already
+             * confines to the scratch window this row owns.  Dropping the
+             * promise costs nothing and is true.
+             *
+             * This corrects a header promise, not a live caller: krw.h:29 is
+             * the only other mention of the bit in the tree, and nothing reads
+             * it.  Grant it back only to a row whose zero route does not
+             * displace a neighbour -- never because a run looked clean, since
+             * the skip path never reads the guard back to find out. */
             /* EARNED ON HARDWARE 2026-12-27: `KRW PROOF PASS total_ms=849133`
              * on iPhone12,3 / 27.0.1 / 24A446 -- kreadbuf on kernel text,
              * kwritebuf over a thirteen-byte span, the lowering through the
@@ -517,7 +543,33 @@ static const KRWTargetProfile kProfiles[] = {
             KRWCapabilityArbitraryMappedWrite |
             KRWCapabilityCrossQwordIO |
             KRWCapabilityCrossPageIO |
-            KRWCapabilityNeighborPreserving |
+            /* KRWCapabilityNeighborPreserving IS NOT ADVERTISED HERE.
+             * Withdrawn 2026-12-28, having been advertised since the row was
+             * written.  This row sets zeroViaReadSinkBias = 0xa0, so a
+             * requested zero is issued as `str xzr,[x26,#0xa0]` and the same
+             * function's `str w0,[x26,#0xa8]` / `str w9,[x26,#0xac]` land on
+             * T+0x08.  cleanWriteAtAddress reserves that qword as a guard and
+             * repairs it -- EXCEPT where the guard held zero BEFORE the store,
+             * which the skip at krw.m:7443 takes deliberately to save one
+             * store and one 18 s verify read.  On that path the collateral
+             * stays put and the neighbour is NOT preserved:
+             *   CLEAN_WRITE PROGRESS phase=guard-skipped reason=guard-held-zero
+             *   KRW_API kwritebuf PASS ... neighbors_restored=0
+             * observed together on iPhone12,3 / 24A446, 2026-12-28.
+             *
+             * THE SKIP IS CORRECT; THE ADVERTISEMENT WAS NOT.  Failing the
+             * call instead (code 76 on _sinkZeroIssued && !neighborsRestored)
+             * was considered and REJECTED: it turns that same run's third
+             * kwritebuf into a FAIL and regresses a passing liveness proof, in
+             * order to report dirt that the code 83 gate (krw.m:2985) already
+             * confines to the scratch window this row owns.  Dropping the
+             * promise costs nothing and is true.
+             *
+             * This corrects a header promise, not a live caller: krw.h:29 is
+             * the only other mention of the bit in the tree, and nothing reads
+             * it.  Grant it back only to a row whose zero route does not
+             * displace a neighbour -- never because a run looked clean, since
+             * the skip path never reads the guard back to find out. */
             KRWCapabilityValidatedHWXCarriers |
             KRWCapabilityPersistentLifecycle,
         .staticKernelBase = 0xfffffff00700c000ULL,
