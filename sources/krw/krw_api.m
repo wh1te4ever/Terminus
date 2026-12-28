@@ -623,10 +623,15 @@ int krw_kwritebuf(uint64_t address, const void *input, size_t size) {
         BOOL transientZero =
             (gContext.capabilities & KRWCapabilityTransientZeroWrite) != 0;
         [gContext recordAPIEvent:[NSString stringWithFormat:
-            @"KRW_API kwritebuf PASS address=%@ size=0x%zx route=%@ transient_zero=%d neighbors_restored=1 elapsed_ms=%llu",
+            @"KRW_API kwritebuf PASS address=%@ size=0x%zx route=%@ transient_zero=%d neighbors_restored=%d elapsed_ms=%llu",
             Hex64(address), size,
             bulkRoute ? @"observed-cache" : @"sealed-exact",
-            transientZero, ElapsedMilliseconds(start)]];
+            transientZero,
+            // Measured for the sealed-exact route, which is the only one that
+            // can stop at a guard qword. The observed-cache route writes
+            // through the acknowledged window and has no collateral.
+            bulkRoute ? 1 : (int)gContext.lastWriteRestoredNeighbors,
+            ElapsedMilliseconds(start)]];
         return KRWStatusOK;
     } @finally {
         [lock unlock];

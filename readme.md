@@ -892,6 +892,49 @@ is not:
   disarmed from six other places; a stale flag that skips a required freeze
   lets the unfrozen cache recompute and the read copies out live statistics
   instead of the carrier's store.
+- *Moving the pre-restore settle, not only deleting it.* It is there to wait
+  **before any restore**, and the first restore store is the composed clear's
+  own `zero64` on the relay. Sliding the settle past that zero puts the first
+  store inside the very window the settle exists to drain, and the thing left
+  changed is a live `host_statistics64` backing store, not one failed read.
+- *The code 39 gate.* `RelayBytesEqual(relayRearmed, relayRearmedCheck)` does
+  not prove the relay was restored — `restoreVerified` is recomputed there and
+  `relayRestored` is overwritten with the refreeze sample. It proves the
+  refreeze held across the comparison window, which is a different and still
+  useful fact. Document the reassignment; do not delete the gate. And do not
+  "fix" a mismatch by resampling `relayRearmedCheck` alone: it is compared
+  against a snapshot taken before the refreeze, so the retry cannot converge.
+  The only correct retry is the whole disarm → settle → resample → refreeze
+  cycle, and the one-second window it assumes has never been observed.
+- *Reading `originalWords` lazily in the rollback path.* Every index the
+  rollback visits is in `attempted`, which means its store was already issued,
+  which means it is already clobbered. Reading the "original" then yields the
+  damage, writes it back, verifies it against itself and prints
+  `rollback=PASS` having restored nothing.
+
+**Two ways to misread the log.** `cache_mode=frozen` is an ivar, not an
+observation: it renders `_readPrimeOnly ? "prime-only" : "frozen"`, so the
+zero-via-sink legs print `frozen` next to `preflight_ms=22` on a leg that
+skipped the freeze entirely. And `kread64 begin` is not `kread64 PASS` — the
+45E1 run has nine of the first and seven of the second.
+
+**Do not add a carrier saving to a read saving.** Of the 66 `write64_max` in
+that run, 49 (76,059 ms, 72.9% of all max time) and all 28 fixed settles are
+*inside* the 133,862 ms the seven reads report. Summing the two accountings
+produces a plan that removes 230 s from a 151 s run.
+
+**What a durable zero leaves above the span.** `kwritebuf` of a zero stops at
+the guard qword when that guard already held zero, because repairing it is
+itself a lowering whose collateral lands one qword further out: the dirt moves
+rather than clearing, and moving it costs a ZEROPROB raise, a four-load
+retarget, a sink zero and a full verify read — 21,140 ms on the 45E1 run. The
+caller's own bytes are exact and verified; **one qword past the printed
+envelope holds the carrier's collateral**, always inside the engine's scratch
+window because the code 83 check demands it. `neighbors_restored` is now
+measured rather than asserted, on both the engine's `CLEAN_WRITE PASS` line and
+the API's `kwritebuf PASS` line, so a harness that reads past the envelope can
+tell. A guard whose original is nonzero is still repaired: that restore is a
+raise, it has no collateral, and it is the case the guard was added for.
 
 **Still not proven on hardware:** nothing, for the primitive itself. What these
 rows still lack is `KRWCapabilityValidatedHWXCarriers`, pending a repeat of the

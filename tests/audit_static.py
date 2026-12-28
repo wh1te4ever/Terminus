@@ -597,6 +597,9 @@ def main() -> None:
     # native zero is transient: it returned KRWStatusOK for a zero that does
     # not stay. A refusal is the honest answer there.
     api = read(KRW / "krw_api.m")
+    assert "bulkRoute ? 1 : (int)gContext.lastWriteRestoredNeighbors," in api
+    assert ("@property(nonatomic, readonly) BOOL lastWriteRestoredNeighbors;"
+            in read(KRW / "krw_internal.h"))
     assert "if (gContext.zeroNeedsExactRoute) {" in api
     assert "CANNOT DELIVER A LASTING ZERO" in api
     assert "@property(nonatomic, readonly) BOOL zeroNeedsExactRoute;" in read(
@@ -653,6 +656,27 @@ def main() -> None:
     assert ("if (guardWord != 0 && _sinkZeroIssued && !guardAlreadyStored) {"
             in engine_init)
     assert "guardAlreadyStored = YES;" in engine_init
+    # ...and when the guard itself held zero, the repair is a second lowering
+    # whose collateral lands one qword further out: the dirt moves, it does not
+    # go away, and moving it cost 21,140 ms on the 45E1 run.  Stop at the guard
+    # -- but only there, and only for a zero original.
+    assert "CHASING A GUARD THAT HELD ZERO CANNOT WIN" in engine_init
+    assert ("thisWord == guardWord && originalWords[index] == 0) {"
+            in engine_init)
+    assert "phase=guard-skipped pointer=%@ " in engine_init
+    assert "reason=guard-held-zero elapsed_ms=%llu" in engine_init
+    # The skip MUST latch guardAlreadyStored, or the tail block reissues the
+    # very sink zero and verify read it exists to avoid.
+    assert "            guardAlreadyStored = YES;\n" in engine_init
+    # Skipping the repair means something above the span is NOT restored, so
+    # the PASS line has to measure it instead of asserting it.
+    assert "BOOL neighborsRestored = YES;" in engine_init
+    assert "neighbors_restored=%d route=%@" in engine_init
+    assert "_lastWriteRestoredNeighbors = neighborsRestored;" in engine_init
+    assert "changed=%lu neighbors_restored=1" not in engine_init
+    # Free, and the only way this codebase can date the kernel's republish.
+    assert "int relayRepublishedAtDisarm = -1;" in engine_init
+    assert "republished_at_disarm=%d" in engine_init
     # The transient clear is the clear in front of max, not a no-op: skipping it
     # left the read-context retarget unable to lower, so every verify read after
     # an ascending snapshot was served the wrong qword.

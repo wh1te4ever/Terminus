@@ -41,6 +41,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// over it. Such a row has a lasting zero only inside the lowering carrier's
 /// admissible span; any NONZERO value is exact at any canonical address.
 @property(nonatomic, readonly) BOOL zeroNeedsExactRoute;
+/// What the last sealed-exact write left ABOVE the caller's span, measured
+/// rather than asserted. NO means the clean write stopped at a guard qword
+/// that held zero: the caller's own bytes are exact and verified, but one
+/// qword past the printed envelope still holds the lowering carrier's
+/// collateral. Any harness that reads past the envelope must consult this.
+@property(nonatomic, readonly) BOOL lastWriteRestoredNeighbors;
 @property(nonatomic, readonly) uint64_t reversibleScratchBase;
 @property(nonatomic, readonly) size_t reversibleScratchSize;
 @property(nonatomic, readonly) BOOL prefersBulkProof;

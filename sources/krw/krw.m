@@ -852,6 +852,10 @@ static BOOL RelayBytesEqual(NSData *left, NSData *right,
     BOOL _zeroCarrierConfirmed;
     uint64_t _zeroViaSinkTarget;
     BOOL _sinkZeroIssued;
+    // What the last clean write actually left above the caller's span.  The
+    // neighbors_restored fields used to be constant 1 in the format string,
+    // so they said "restored" whether or not anything had been.
+    BOOL _lastWriteRestoredNeighbors;
     // Bring-up plan asked for that probe.
     BOOL _bringUpVerifyWrites;
     // Inside that probe, where an unconfirmed store must not halt the
@@ -1060,6 +1064,10 @@ static void KSLideLogToContext(void *opaque, const char *message) {
 - (size_t)bulkReadWindowSize {
     return _profile ?
         (size_t)_profile->bulkReadCount * sizeof(uint32_t) : 0;
+}
+
+- (BOOL)lastWriteRestoredNeighbors {
+    return _lastWriteRestoredNeighbors;
 }
 
 - (BOOL)zeroNeedsExactRoute {
@@ -4497,6 +4505,15 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     BOOL resetLast = YES;
     BOOL controlsRearmed = NO;
     uint64_t finalUnfreezeMs = 0;
+    // THE ONE MEASUREMENT THAT COSTS NOTHING.  relayBefore and relayRearmed
+    // are both already in hand, so comparing them is free -- and it is the
+    // only way this codebase can date the kernel's republish: 1 means the
+    // disarm made the owning subsystem rebuild the relay before we sampled
+    // it, 0 means the rebuilt bytes still differ from the frozen pre-read
+    // snapshot, -1 means the rearm never produced a sample to compare.
+    // Every argument for touching the restore loop turns on this bit, and
+    // until a run prints it nobody knows which way it reads.
+    int relayRepublishedAtDisarm = -1;
     NSError *resetCurrentError = nil;
     NSError *resetLastError = nil;
     const BOOL profileReadOnly =
@@ -4661,6 +4678,10 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         NSData *relayRearmed = resetCurrent && resetLast ?
             HostVMInfo64Copy(1, &hostReturn, &hostCount) : nil;
         controlsRearmed = relayRearmed != nil;
+        if (relayBefore && relayRearmed) {
+            relayRepublishedAtDisarm = RelayBytesEqual(
+                relayBefore, relayRearmed, _profile->hostVMInfo64Size) ? 1 : 0;
+        }
         if (h12NativeReadCarrier && relayRearmed) {
             // The composed restore loads themselves publish fresh H11
             // bookkeeping into +0xa0/+0xa8/+0xc0.  Those words therefore
@@ -4709,10 +4730,10 @@ static void KSLideLogToContext(void *opaque, const char *message) {
             [self emit:[NSString stringWithFormat:
                 @"KREAD RESTORE_REFRESH profile=%s frozen=%d verified=%d "
                 @"controls_rearmed=%d skipped_zero_restores=%lu "
-                @"final_unfreeze_ms=%llu",
+                @"final_unfreeze_ms=%llu republished_at_disarm=%d",
                 _profile->identifier, refreshFreezeCurrent, restoreVerified,
                 controlsRearmed, (unsigned long)skippedZeroRestores,
-                finalUnfreezeMs]];
+                finalUnfreezeMs, relayRepublishedAtDisarm]];
         }
     }
     uint64_t restoreMs = ElapsedMilliseconds(restoreStart);
@@ -7055,6 +7076,9 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         lowersThroughReadSink = anyQwordGoesToZero;
     }
     _sinkZeroIssued = NO;
+    // Fresh per write, so a skip in one call cannot be read as the verdict
+    // on the next one.
+    _lastWriteRestoredNeighbors = YES;
     uint64_t guardWord = 0;
     if (lowersThroughReadSink &&
         !__builtin_add_overflow(shadowLast, 8ULL, &guardWord) &&
@@ -7127,9 +7151,41 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     // previous store having been a lowering instead.
     BOOL previousLowered = NO;
     BOOL guardAlreadyStored = NO;
+    BOOL neighborsRestored = YES;
     for (NSUInteger index = 0; index < wordCount; ++index) {
         const BOOL unchanged = desiredWords[index] == originalWords[index];
         if (unchanged && !previousLowered) continue;
+        // CHASING A GUARD THAT HELD ZERO CANNOT WIN, AND COSTS A WHOLE READ.
+        // The repair below writes originalWords[index] back over the previous
+        // lowering's collateral.  When that original is zero the repair is
+        // ITSELF a lowering, so it issues a second sink zero whose own
+        // collateral lands on guardWord+0x08 -- one qword further out, with no
+        // third guard to absorb it.  The dirt moves, it does not go away, and
+        // on the 45E1 run moving it cost 21,140 ms: a ZEROPROB raise, a
+        // four-load retarget, the sink zero, and a full verify read, to leave
+        // the span exactly as unclean as before.  So stop at the guard.
+        //
+        // This is narrow on purpose.  originalWords[index] != 0 keeps the
+        // repair, because there the restore is a raise (clear + max), which
+        // has no collateral and genuinely finishes the job -- and that case is
+        // the reason the guard exists at all (readme.md:745-759, where
+        // collateral escaping a two-qword envelope broke the proof outright).
+        //
+        // guardAlreadyStored = YES is not bookkeeping, it is the point.  The
+        // tail block keys on it; without it that block issues the very sink
+        // zero and verify read this skip exists to avoid.
+        uint64_t thisWord = shadowStart + index * sizeof(uint64_t);
+        if (unchanged && previousLowered && guardWord != 0 &&
+            thisWord == guardWord && originalWords[index] == 0) {
+            guardAlreadyStored = YES;
+            previousLowered = NO;
+            neighborsRestored = NO;
+            [self emit:[NSString stringWithFormat:
+                @"CLEAN_WRITE PROGRESS phase=guard-skipped pointer=%@ "
+                @"reason=guard-held-zero elapsed_ms=%llu",
+                Hex64(guardWord), ElapsedMilliseconds(cleanWriteStart)]];
+            continue;
+        }
         previousLowered = lowersThroughReadSink && desiredWords[index] == 0;
         if (guardWord != 0 &&
             shadowStart + index * sizeof(uint64_t) == guardWord) {
@@ -7234,12 +7290,14 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                              code:76 error:error];
         }
     }
+    _lastWriteRestoredNeighbors = neighborsRestored;
     NSString *writeRoute = UsesComposedExactWrite(_profile) ?
         ComposedExactWriteRoute(_profile) : @"direct_exact";
     [self emit:[NSString stringWithFormat:
-        @"CLEAN_WRITE PASS address=%@ size=0x%zx envelope=%@+0x%zx qwords=%lu changed=%lu neighbors_restored=1 route=%@ transient_target_zero=%d elapsed_ms=%llu",
+        @"CLEAN_WRITE PASS address=%@ size=0x%zx envelope=%@+0x%zx qwords=%lu changed=%lu neighbors_restored=%d route=%@ transient_target_zero=%d elapsed_ms=%llu",
         Hex64(address), size, Hex64(shadowStart), shadowLength,
         (unsigned long)wordCount, (unsigned long)changedCount,
+        neighborsRestored,
         writeRoute,
         (self.capabilities & KRWCapabilityTransientZeroWrite) != 0,
         ElapsedMilliseconds(cleanWriteStart)]];
